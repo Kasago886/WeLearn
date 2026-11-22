@@ -106,6 +106,7 @@ export const streamPaths = {
   teachSkip: (id: string) => `/api/subjects/${id}/teach/skip`,
   teachHint: (id: string) => `/api/subjects/${id}/teach/hint`,
   teachAsk: (id: string) => `/api/subjects/${id}/teach/ask`,
+  teachDiagram: (id: string) => `/api/subjects/${id}/teach/diagram`,
   teachRegenerate: (id: string) => `/api/subjects/${id}/teach/regenerate`,
   pathRegenerateNode: (id: string, nodeId: string) =>
     `/api/subjects/${id}/path/nodes/${nodeId}/regenerate`,

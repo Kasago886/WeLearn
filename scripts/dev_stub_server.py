@@ -118,6 +118,21 @@ REFERENCE = """**这是参考答案：**
 
 SUMMARY = "已掌握：能写式子并解释每一项的含义。注意：把「先验从哪来」讲清楚才算真正读懂。"
 
+DIAGRAM = """这张图说的是**一次教学回合里消息怎么走**：
+
+```mermaid
+sequenceDiagram
+    participant 学习者
+    participant 服务端
+    participant 模型
+    学习者->>服务端: 提交作答
+    服务端->>模型: 独立判定（不带教学对话）
+    模型-->>服务端: 结构化判定结果
+    服务端-->>学习者: 反馈 + 下一道检查点
+```
+
+先看两条竖线代表谁，再看箭头方向：判定那一次调用不带教学对话，这正是它不会给自己刚讲的内容放水的原因。"""
+
 COMPRESSED = json.dumps({"compressed_context": "（压缩摘要）前若干轮已覆盖定义与公式。"}, ensure_ascii=False)
 
 
@@ -157,6 +172,7 @@ HEADINGS: tuple[tuple[str, str], ...] = (
     ("未通过反馈", "reteach"),
     ("给出参考答案", "reference"),
     ("节点小结", "summary"),
+    ("教学（画图）", "diagram"),
     ("教学（讲解）", "explain"),
 )
 
@@ -242,6 +258,7 @@ class StubClient:
             "reteach": FEEDBACK,
             "reference": REFERENCE,
             "summary": SUMMARY,
+            "diagram": DIAGRAM,
             "question": "换个方面再问一个问题：你会在什么场景里用到它？",
         }.get(route, EXPLANATION)
 

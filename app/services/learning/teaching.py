@@ -58,6 +58,7 @@ from app.infra.settings import AppSettings
 from app.infra.storage.models import utcnow
 from app.prompts import (
     TUTOR,
+    TUTOR_DIAGRAM,
     TUTOR_FEEDBACK,
     TUTOR_HINT,
     TUTOR_OFF_TOPIC,
@@ -83,7 +84,7 @@ from app.services.learning.session import ConversationSession, ConversationSessi
 from app.services.learning.state import AnswerNotAllowedError, SessionStateService
 from app.services.llm.agent import DeltaCallback
 from app.services.llm.judge import JudgeInput
-from app.services.llm.memory import KIND_OFF_TOPIC, ensure_leading_system, user_message
+from app.services.llm.memory import KIND_DIAGRAM, KIND_OFF_TOPIC, ensure_leading_system, user_message
 from app.services.llm.result import RoundResult
 from app.services.llm.structured import StructuredOutputError
 from app.services.llm.tools import build_teaching_tools
@@ -164,6 +165,11 @@ def _reteach_action(direction: str | None) -> str:
     return f"{ACTION_RETEACH}:{direction}" if direction else ACTION_RETEACH
 
 
+def _diagram_request_text(focus: str) -> str:
+    """写进记忆的"用户请求"：模型重读上下文时要知道这张图是为哪处关系画的。"""
+    return f"把这个画成图吧：{focus}"
+
+
 class TeachingError(RuntimeError):
     """教学流程错误（消息面向用户）。"""
 
@@ -178,7 +184,7 @@ class TeachingTurn:
     node_total: int = 0
     phase: str = ""
     """``explain`` / ``question`` / ``reteach`` / ``reference`` / ``mastered`` /
-    ``advanced`` / ``completed`` / ``skipped``。"""
+    ``advanced`` / ``completed`` / ``skipped`` / ``hint`` / ``off_topic`` / ``diagram``。"""
 
     verdict: JudgementResult | None = None
     decision_required: bool = False
@@ -996,6 +1002,73 @@ class TeachingService:
             text=result.content + tail,
             node=node,
             phase="off_topic",
+            attempts=snapshot.node_attempts,
+            result=result,
+            **self._counter(path, node),
+        )
+
+    # ------------------------------------------------------------------ #
+    # 要图（FR-418）
+    # ------------------------------------------------------------------ #
+
+    async def diagram(
+        self,
+        subject_id: str,
+        focus: str = "",
+        *,
+        on_delta: DeltaCallback | None = None,
+    ) -> TeachingTurn:
+        """把当前节点的关系画成一张图。
+
+        与 :meth:`ask` 同为岔路：不写 ``answer_record``、不动尝试次数、不动待回答的检查点，
+        也不写 ``last_action``——"重新生成上一条"重跑的是讲解，不是这张图。
+
+        是否画图由模型按提示词里的判断标准决定，纯定义、纯公式类内容允许直接回复"画不出来"，
+        因此这里不校验返回值里必须出现图代码块。
+        """
+        self._require_teaching_state(subject_id)
+        path = self._require_path(subject_id)
+        snapshot = self._state.snapshot(subject_id)
+        node = self._require_node(snapshot.current_node_id)
+        subject = self._require_subject(subject_id)
+        wanted = (focus or "").strip()[:500]
+        if not wanted:
+            wanted = "（没有指定，按本节点最容易讲混的那处关系来画）"
+
+        session = self._open_session(subject_id)
+        session.memory.add_round().add(user_message(_diagram_request_text(wanted)), kind=KIND_DIAGRAM)
+        prompt = render(
+            TUTOR_DIAGRAM,
+            concept=subject.title,
+            node_title=node.title,
+            objective=node.objective,
+            key_points=list(node.key_points),
+            question=snapshot.pending_question or "（当前没有待回答的检查点问题）",
+            focus=wanted,
+        )
+        self._set_prompt(session, prompt)
+        result = await session.executor.stream("", on_delta=on_delta, purpose=LlmPurpose.TEACH)
+        if result.ok:
+            for envelope in session.memory.rounds[-1].messages:
+                envelope.kind = KIND_DIAGRAM
+        session.persist()
+
+        if not result.ok:
+            return TeachingTurn(
+                result=result,
+                error_message=result.message,
+                error_category=result.error_category,
+                retryable=result.retryable,
+                node=node,
+                phase="diagram",
+                attempts=snapshot.node_attempts,
+                **self._counter(path, node),
+            )
+
+        return TeachingTurn(
+            text=result.content,
+            node=node,
+            phase="diagram",
             attempts=snapshot.node_attempts,
             result=result,
             **self._counter(path, node),

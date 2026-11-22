@@ -475,6 +475,20 @@ textarea {
   min-width: 108px;
 }
 
+.composer input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.composer input:disabled {
+  opacity: 0.6;
+}
+
 /* ------------------------------- 内容渲染 ------------------------------- */
 
 .markdown {
@@ -529,6 +543,30 @@ textarea {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 0.9rem;
+}
+
+/* Mermaid 图（FR-418）：窄屏时横向滚动而不是压缩，图里的字压小了就看不清 */
+.mermaid-figure {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 0 0 0.8em;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid-figure svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mermaid-fallback pre {
+  margin: 0;
+}
+
+.diagram-body {
+  margin-top: 10px;
 }
 
 .katex-display {

@@ -491,6 +491,23 @@ def test_frontend_never_opens_a_raw_html_channel() -> None:
     assert "rehypePlugins={REHYPE_PLUGINS}" in markdown
 
 
+def test_mermaid_injection_point_only_takes_rendered_svg() -> None:
+    """FR-418 的唯一一处 ``dangerouslySetInnerHTML``：只能注入 mermaid 自己产出的 svg。
+
+    这段断言守的是"别把模型给的原文直接塞进 DOM"：一旦有人改成
+    ``__html: source``，XSS 通道就打开了，而界面上看不出任何区别。
+    """
+    mermaid_path = REPO_ROOT / "web" / "src" / "components" / "Mermaid.tsx"
+    source = mermaid_path.read_text(encoding="utf-8")
+
+    assert source.count("dangerouslySetInnerHTML") == 1
+    assert "__html: state.svg" in source  # 注入的是 render 结果，不是模型原文
+    assert "securityLevel: 'strict'" in source  # 图内文本按文本处理
+    assert "mermaid.render(" in source
+    # 只放行两类图：图种越少，解析器的攻击面越小
+    assert "sequenceDiagram|flowchart" in source
+
+
 def test_prompt_injection_cannot_pass_the_checkpoint_over_http(stub_api: ApiHarness) -> None:
     """FR-416 / NFR-110 / AC-26：走完 HTTP 全闭环，注入文本也改不了判定与节点状态。
 

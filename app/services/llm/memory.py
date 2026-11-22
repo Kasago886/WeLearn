@@ -326,6 +326,13 @@ KIND_OFF_TOPIC = "off_topic"
 档案与调试日志里也能一眼看出哪些内容不属于教学主线。
 """
 
+KIND_DIAGRAM = "diagram"
+"""要图（FR-418）的用途标记。
+
+语义与 :data:`KIND_OFF_TOPIC` 同类——都不属于教学主线。单独取值是为了在档案与日志里
+把"学习者问了一句"与"学习者要了一张图"分开，排查教学节奏时两者的含义完全不同。
+"""
+
 
 def visible_messages(memory: Memory, *, limit: int | None = None) -> list[dict[str, str]]:
     """取出可以直接展示给用户的对话（FR-410 的刷新恢复）。

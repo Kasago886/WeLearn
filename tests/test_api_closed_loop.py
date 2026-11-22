@@ -653,6 +653,27 @@ def prepare_teaching(api: ApiHarness, *, nodes: int = 3) -> str:
     return subject_id
 
 
+def test_teach_diagram_streams_a_figure_without_advancing(api: ApiHarness) -> None:
+    """要图是岔路：只回流式正文，不推 node_state 与判定，也不动待答问题。"""
+    subject_id = prepare_teaching(api)
+    script(api, stream=["讲解。"])
+    api.client.post(f"/api/subjects/{subject_id}/teach/start")
+    before = api.client.get(f"/api/subjects/{subject_id}/state").json()["session"]
+    script(api, stream=["```mermaid\nsequenceDiagram\n    甲->>乙: 请求\n```"])
+
+    response = api.client.post(f"/api/subjects/{subject_id}/teach/diagram", json={"focus": "请求顺序"})
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert "sequenceDiagram" in token_text(events)
+    assert events_of(events, "node_state") == []
+    assert events_of(events, "verdict") == []
+    after = api.client.get(f"/api/subjects/{subject_id}/state").json()["session"]
+    assert after["pending_question"] == before["pending_question"]
+    assert after["node_attempts"] == before["node_attempts"]
+    assert after["current_node_id"] == before["current_node_id"]
+
+
 def test_teach_start_explains_and_asks(api: ApiHarness) -> None:
     subject_id = prepare_teaching(api)
     script(api, stream=["这是讲解内容。"])

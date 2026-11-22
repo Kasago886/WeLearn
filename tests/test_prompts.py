@@ -105,6 +105,19 @@ def test_compressor_template_requires_json_output() -> None:
     assert '{"compressed_context": ""}' in text
 
 
+def test_diagram_template_only_allows_two_kinds_and_demands_focus() -> None:
+    """图种白名单写在提示词里，前端也只放行这两种（FR-418）。"""
+    from app.prompts import TUTOR_DIAGRAM
+
+    text = render(TUTOR_DIAGRAM, node_title="节点", focus="请求顺序")
+
+    assert "sequenceDiagram" in text
+    assert "flowchart" in text
+    assert "请求顺序" in text
+    # 不适合画图时宁可讲清也不硬凑
+    assert "不要硬凑一张图" in text
+
+
 def test_judge_input_is_renderable() -> None:
     """端到端小检查：JudgeInput 的字段名与模板占位符必须对得上。"""
     payload = JudgeInput(

@@ -124,6 +124,8 @@ function OptionsCard({
 export function TeachingPage() {
   const { subjectId, state, reloadState } = useSubject()
   const stream = useTurnStream()
+  // 图与教学正文各自累计：共用一个流会让一张图把讲解覆盖掉
+  const diagram = useTurnStream()
   const [verdict, setVerdict] = useState<VerdictPayload | null>(null)
   const [options, setOptions] = useState<OptionsPayload | null>(null)
   const [hint, setHint] = useState<HintPayload | null>(null)
@@ -134,6 +136,10 @@ export function TeachingPage() {
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [historyNodeId, setHistoryNodeId] = useState<string | null>(null)
+  const [showDiagram, setShowDiagram] = useState(false)
+  const [diagramFocus, setDiagramFocus] = useState('')
+  // 图是在哪个节点上生成的：换节点后旧图仍然留着（丢内容比多看一眼更糟），但必须标明出处
+  const [diagramNodeId, setDiagramNodeId] = useState<string | null>(null)
 
   const { data, error, reload } = useResource(() => subjectsApi.teaching(subjectId), [subjectId])
   // 思维链是否展示由设置决定（FR-713）：写死成 true 会让"关闭展示"这个开关形同虚设
@@ -189,7 +195,7 @@ export function TeachingPage() {
   }
 
   function submit(text: string): void {
-    if (stream.streaming) return
+    if (anyStreaming) return
     setDomainError(null)
     setVerdict(null)
     setOptions(null)
@@ -201,7 +207,7 @@ export function TeachingPage() {
 
   /** 要提示：不传级别，让后端按连续失败次数自动选级（FR-407）。 */
   function requestHint(level?: number): void {
-    if (stream.streaming) return
+    if (anyStreaming) return
     setDomainError(null)
     setHint(null)
     void stream
@@ -212,7 +218,7 @@ export function TeachingPage() {
   /** 穿插提问：回答后回到主线，不改变节点状态（FR-411）。 */
   function ask(): void {
     const text = question.trim()
-    if (!text || stream.streaming) return
+    if (!text || anyStreaming) return
     setAsking(false)
     setQuestion('')
     setDomainError(null)
@@ -220,9 +226,17 @@ export function TeachingPage() {
     void stream.run(streamPaths.teachAsk(subjectId), { question: text }, handleEvent).then(afterTurn)
   }
 
+  /** 要一张图（FR-418）：与穿插提问同属岔路，不改节点状态、不计入作答。 */
+  function generateDiagram(): void {
+    if (anyStreaming) return
+    setShowDiagram(true)
+    setDiagramNodeId(node?.id ?? null)
+    void diagram.run(streamPaths.teachDiagram(subjectId), { focus: diagramFocus.trim() })
+  }
+
   /** 重新生成上一条回复（FR-413）。 */
   function regenerate(): void {
-    if (stream.streaming || !lastAction) return
+    if (anyStreaming || !lastAction) return
     setDomainError(null)
     setVerdict(null)
     setOptions(null)
@@ -231,6 +245,7 @@ export function TeachingPage() {
   }
 
   function decide(decision: NodeDecision, direction?: string): void {
+    if (anyStreaming) return
     setDomainError(null)
     setOptions(null)
     void stream
@@ -257,7 +272,9 @@ export function TeachingPage() {
   }
 
   const generating = stream.streaming
-  const canAnswer = (data?.can_answer ?? state.can_answer) && !generating && !paused
+  // 两条流写的是同一段会话记忆：一次只让它俩中的一个在跑，否则两轮增量会交错落库
+  const anyStreaming = generating || diagram.streaming
+  const canAnswer = (data?.can_answer ?? state.can_answer) && !anyStreaming && !paused
 
   // 判定卡片会被写进作答记录（刷新后仍在），因此一旦服务端已经有了这张卡，
   // 就不再单独浮一张同样内容的卡，否则同一份判定会显示两遍
@@ -338,7 +355,7 @@ export function TeachingPage() {
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={busy || generating || completed}
+                      disabled={busy || anyStreaming || completed}
                       onClick={() => act(subjectsApi.pause(subjectId))}
                     >
                       暂停
@@ -347,7 +364,7 @@ export function TeachingPage() {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={busy || generating || node === null || completed}
+                    disabled={busy || anyStreaming || node === null || completed}
                     onClick={() => {
                       if (window.confirm('确定跳过当前节点吗？它会记入薄弱点，之后可以复习补上。')) {
                         setVerdict(null)
@@ -442,7 +459,7 @@ export function TeachingPage() {
                 <textarea
                   aria-label="你的回答"
                   value={answer}
-                  disabled={!canAnswer && !generating}
+                  disabled={!canAnswer && !anyStreaming}
                   placeholder={
                     pendingQuestion
                       ? '写出你的理解，尽量讲清关键点'
@@ -466,7 +483,7 @@ export function TeachingPage() {
                       提交作答
                     </button>
                   )}
-                  {!pendingQuestion && !generating && !completed && !paused ? (
+                  {!pendingQuestion && !anyStreaming && !completed && !paused ? (
                     <button type="button" className="btn" onClick={start}>
                       {session.node_taught ? '继续学习' : '开始学习'}
                     </button>
@@ -479,7 +496,7 @@ export function TeachingPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={generating || paused || completed || !pendingQuestion}
+                  disabled={anyStreaming || paused || completed || !pendingQuestion}
                   title="按你连续失败的次数自动决定提示深浅"
                   onClick={() => requestHint()}
                 >
@@ -488,13 +505,13 @@ export function TeachingPage() {
                 <details className="inline-details">
                   <summary className="small muted">指定提示级别</summary>
                   <div className="btn-row" style={{ marginTop: 6 }}>
-                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(1)}>
+                    <button type="button" className="btn btn-sm" disabled={anyStreaming} onClick={() => requestHint(1)}>
                       1 方向性
                     </button>
-                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(2)}>
+                    <button type="button" className="btn btn-sm" disabled={anyStreaming} onClick={() => requestHint(2)}>
                       2 关键要素
                     </button>
-                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(3)}>
+                    <button type="button" className="btn btn-sm" disabled={anyStreaming} onClick={() => requestHint(3)}>
                       3 近似答案
                     </button>
                   </div>
@@ -502,7 +519,7 @@ export function TeachingPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={generating || paused || completed}
+                  disabled={anyStreaming || paused || completed}
                   onClick={() => setAsking((value) => !value)}
                 >
                   {asking ? '收起提问' : '穿插提问'}
@@ -510,7 +527,16 @@ export function TeachingPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={generating || lastAction === null}
+                  disabled={anyStreaming || paused || completed || node === null}
+                  title="把当前节点的关系画成时序图或流程图"
+                  onClick={() => setShowDiagram((value) => !value)}
+                >
+                  {showDiagram ? '收起图' : '画一张图'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={anyStreaming || lastAction === null}
                   title={lastAction === null ? '当前没有可重新生成的回复' : `上一步：${lastAction}`}
                   onClick={regenerate}
                 >
@@ -539,7 +565,7 @@ export function TeachingPage() {
                     }}
                   />
                   <div className="composer-actions">
-                    <button type="submit" className="btn btn-primary" disabled={!question.trim() || generating}>
+                    <button type="submit" className="btn btn-primary" disabled={!question.trim() || anyStreaming}>
                       提问
                     </button>
                     <span className="muted small">不会计入作答</span>
@@ -555,7 +581,59 @@ export function TeachingPage() {
               ) : null}
             </div>
 
-            {needsDecision && options === null && !generating ? (
+            {showDiagram ? (
+              <section className="card" aria-label="节点关系图">
+                <h2>把关系画成图</h2>
+                <p className="muted small">
+                  不确定要画什么就留空，由老师挑本节点最容易讲混的那处关系。涉及先后顺序、消息往来、
+                  状态流转的内容才会画成图；纯定义与公式不画。
+                </p>
+                <form
+                  className="composer"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    generateDiagram()
+                  }}
+                >
+                  <input
+                    aria-label="想画清楚的部分"
+                    value={diagramFocus}
+                    placeholder="想画清楚哪处关系？（可留空）"
+                    disabled={diagram.streaming}
+                    onChange={(event) => setDiagramFocus(event.target.value)}
+                  />
+                  <div className="composer-actions">
+                    {diagram.streaming ? (
+                      <button type="button" className="btn" onClick={diagram.stop}>
+                        停止生成
+                      </button>
+                    ) : (
+                      <button type="submit" className="btn btn-primary" disabled={anyStreaming}>
+                        生成图
+                      </button>
+                    )}
+                    <span className="muted small">不会计入作答</span>
+                  </div>
+                </form>
+                {diagram.httpError ? <Banner>{diagram.httpError}</Banner> : null}
+                {diagramNodeId !== null && diagramNodeId !== (node?.id ?? null) ? (
+                  <p className="node-state-notice">
+                    这张图是在节点「
+                    {(state.path?.nodes ?? []).find((item) => item.id === diagramNodeId)?.title ?? '（已删除）'}
+                    」上生成的，当前节点已换成「{node?.title ?? '（无）'}」。要画当前节点的关系，点一次「生成图」。
+                  </p>
+                ) : null}
+                {diagram.text ? (
+                  <div className="diagram-body">
+                    <Markdown text={diagram.text} />
+                  </div>
+                ) : diagram.streaming ? null : (
+                  <p className="muted small">还没有生成图。</p>
+                )}
+              </section>
+            ) : null}
+
+            {needsDecision && options === null && !anyStreaming ? (
               <OptionsCard
                 payload={{
                   kind: 'exhausted',
@@ -568,7 +646,7 @@ export function TeachingPage() {
               />
             ) : null}
 
-            {options !== null && !generating ? (
+            {options !== null && !anyStreaming ? (
               <OptionsCard payload={options} disabled={busy} onDecide={decide} />
             ) : null}
           </>

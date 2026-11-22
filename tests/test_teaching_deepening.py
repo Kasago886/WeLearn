@@ -23,9 +23,9 @@ from app.services.learning.teaching import (
     hint_action,
     hint_level_for,
 )
-from app.services.llm.memory import KIND_OFF_TOPIC
+from app.services.llm.memory import KIND_DIAGRAM, KIND_OFF_TOPIC
 from tests.learning_harness import LearningHarness, make_harness
-from tests.stubs import ScriptedResponse, json_response, text_events
+from tests.stubs import ScriptedResponse, error_response, json_response, text_events
 from tests.test_teaching_service import enter_teaching, verdict_json
 
 CHECKPOINT_QUESTION = "节点 0 的检查点 0？"
@@ -366,6 +366,119 @@ async def test_ask_prompt_carries_the_pending_question(context: AppContext) -> N
     system = harness.client.calls[-1].messages[0]["content"]
     assert CHECKPOINT_QUESTION in system
     assert "我的问题" in system
+
+
+# --------------------------------------------------------------------------- #
+# 要一张图（FR-418）
+# --------------------------------------------------------------------------- #
+
+
+async def test_diagram_returns_the_generated_text(context: AppContext) -> None:
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    script(harness, stream=["```mermaid\nsequenceDiagram\n    甲->>乙: 请求\n```"])
+
+    turn = await teaching.diagram(subject_id)
+
+    assert turn.ok
+    assert turn.phase == "diagram"
+    assert "sequenceDiagram" in turn.text
+
+
+async def test_diagram_does_not_touch_teaching_state(context: AppContext) -> None:
+    """要图是岔路：不写作答记录、不动尝试次数、不换检查点，也不顶替"上一步"。"""
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    before = harness.state.snapshot(subject_id)
+    node_id = before.current_node_id
+    assert node_id is not None
+    script(harness, stream=["图。"])
+
+    await teaching.diagram(subject_id, "判定流程")
+
+    after = harness.state.snapshot(subject_id)
+    assert after.node_attempts == before.node_attempts
+    assert after.pending_checkpoint_id == before.pending_checkpoint_id
+    assert after.pending_question == before.pending_question
+    assert after.awaiting_decision == before.awaiting_decision
+    assert after.last_action == ACTION_EXPLAIN
+    assert harness.repos.answers.list_for_node(node_id) == []
+
+
+async def test_diagram_prompt_carries_node_and_focus(context: AppContext) -> None:
+    """提示词里要有节点信息与指定要画的那处关系，否则模型只能凭空猜。"""
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    script(harness, stream=["图。"])
+
+    await teaching.diagram(subject_id, "判定请求的处理顺序")
+
+    system = harness.client.calls[-1].messages[0]["content"]
+    assert "判定请求的处理顺序" in system
+    assert "sequenceDiagram" in system  # 格式约束必须写在提示词里
+    assert CHECKPOINT_QUESTION in system  # 图不能替学习者把答案画出来
+
+
+async def test_diagram_without_focus_asks_the_model_to_choose(context: AppContext) -> None:
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    script(harness, stream=["图。"])
+
+    await teaching.diagram(subject_id, "   ")
+
+    system = harness.client.calls[-1].messages[0]["content"]
+    assert "没有指定" in system
+
+
+async def test_diagram_marks_messages_with_its_own_kind(context: AppContext) -> None:
+    """与"随口提问"分开记：排查教学节奏时，要图与提问的含义完全不同。"""
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    script(harness, stream=["图。"])
+
+    await teaching.diagram(subject_id, "时序")
+
+    conversation_id = harness.ctx.memories.conversation_id_for(subject_id, ConversationKind.TEACH)
+    assert conversation_id is not None
+    reloaded = harness.ctx.memories.load(conversation_id)
+    marked = [envelope for envelope in reloaded.envelopes() if envelope.kind == KIND_DIAGRAM]
+    assert len(marked) == 2  # 本轮的用户请求 + 模型的回答
+    assert any("时序" in envelope.content for envelope in marked)
+    assert all("kind" not in message for message in reloaded.outbound_messages())
+
+
+async def test_diagram_requires_teaching_state(context: AppContext) -> None:
+    from app.services.learning.state import AnswerNotAllowedError
+
+    harness = make_harness(context)
+    _, _, teaching, subject_id = enter_teaching(harness, node_count=2, confirmed=False)
+
+    with pytest.raises(AnswerNotAllowedError):
+        await teaching.diagram(subject_id)
+
+
+async def test_diagram_propagates_failure_without_side_effects(context: AppContext) -> None:
+    from app.infra.llm.errors import LlmError, LlmErrorCategory
+
+    harness = make_harness(context)
+    teaching, subject_id = setup(harness)
+    await start(teaching, subject_id)
+    before = harness.state.snapshot(subject_id)
+    harness.client.stream_script = [error_response(LlmError(LlmErrorCategory.TIMEOUT, "超时"))]
+    harness.client.stream_calls = 0
+
+    turn = await teaching.diagram(subject_id, "时序")
+
+    assert not turn.ok
+    assert turn.phase == "diagram"
+    after = harness.state.snapshot(subject_id)
+    assert after.pending_question == before.pending_question
+    assert after.last_action == before.last_action
 
 
 # --------------------------------------------------------------------------- #

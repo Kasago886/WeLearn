@@ -144,6 +144,12 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
+class DiagramRequest(BaseModel):
+    """要一张图（FR-418）。``focus`` 为空时由模型自行选择最需要画清楚的那处关系。"""
+
+    focus: str = Field(default="", max_length=500)
+
+
 class ReviewStartRequest(BaseModel):
     """从薄弱点清单发起一次复习（FR-503）。"""
 
@@ -1000,6 +1006,24 @@ def teach_ask(
         lambda on_delta: stack.teaching.ask(subject_id, payload.question, on_delta=on_delta)
     )
     return sse_response(stream, postprocess=_teaching_frames(stack))
+
+
+@router.post("/{subject_id}/teach/diagram")
+def teach_diagram(
+    subject_id: str,
+    payload: DiagramRequest,
+    stack: LearningStack = Depends(get_stack),
+) -> Any:
+    """把当前节点的关系画成图（FR-418）。
+
+    与穿插提问同属岔路：不改节点状态、不计入作答。因此不挂 ``_teaching_frames``——
+    那张流程会推送 ``node_state``，前端会误以为节点变了。
+    """
+    require_subject(stack, subject_id)
+    stream = TurnStream(
+        lambda on_delta: stack.teaching.diagram(subject_id, payload.focus, on_delta=on_delta)
+    )
+    return sse_response(stream)
 
 
 @router.post("/{subject_id}/teach/regenerate")
