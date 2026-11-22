@@ -1090,6 +1090,15 @@ class AnswerRepository:
                 or 0
             )
 
+    def next_attempt_index(self, node_id: str) -> int:
+        """下一个作答序号，**从 1 起**。
+
+        序号是给人看的（界面上写"第 N 次"），因此第一个答案就是第 1 次。
+        所有写入方都要走这里：之前教学按"自增计数"写、复习按"插入前行数"写，
+        两套口径混在一起，同一条记录在界面上会差一位。
+        """
+        return self.count_for_node(node_id) + 1
+
 
 class WeakPointRepository:
     """薄弱点（FR-502~FR-504）。"""

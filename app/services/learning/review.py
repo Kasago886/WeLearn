@@ -331,7 +331,7 @@ class ReviewService:
             feedback=judgement.feedback,
             hit_points=judgement.hit_points,
             missing_points=judgement.missing_points,
-            attempt_index=self._repos.answers.count_for_node(node.id),
+            attempt_index=self._repos.answers.next_attempt_index(node.id),
             source=ANSWER_SOURCE_REVIEW,
         )
 

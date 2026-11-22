@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.testclient import TestClient
 
-from app.contracts.schemas import NodeDecision
+from app.contracts.schemas import NodeDecision, NodeState, WeakPointReason
 from app.infra.settings import AppSettings
 from app.main import create_app
 from tests.stubs import FakeLlmClient, ScriptedResponse, json_response, text_events
@@ -1103,6 +1103,39 @@ def test_node_history_returns_every_attempt(api) -> None:
     assert record["source"] == "teach"
     assert body["teach_count"] == 1
     assert body["review_count"] == 0
+
+
+def test_node_history_numbers_attempts_from_one(api) -> None:
+    """序号是给人看的：第一个答案就是第 1 次，教学与复习混在一起也要连续。
+
+    这里同时走两条写入路径（教学作答 + 复习作答）。它们以前各用一套编号口径，
+    界面再统一 +1，于是第一次作答显示成"第 2 次"。
+    """
+    subject_id = prepare_teaching(api)
+    script(api, stream=["讲解一。"])
+    api.client.post(f"/api/subjects/{subject_id}/teach/start")
+    script(api, stream=["再讲。"], blocking=[verdict_json("fail")])
+    api.client.post(f"/api/subjects/{subject_id}/teach/answer", json={"answer": "第一次"})
+    script(api, stream=["再讲一次。"], blocking=[verdict_json("fail")])
+    api.client.post(f"/api/subjects/{subject_id}/teach/answer", json={"answer": "第二次"})
+
+    node_id = api.client.get(f"/api/subjects/{subject_id}/teach/current").json()["node"]["id"]
+    # 复习写入走另一条路径（ReviewService），编号必须接在同一串上
+    stack = api.app.state.stack
+    stack.repos.weak_points.record(subject_id, node_id, WeakPointReason.SHOW_ANSWER)
+    stack.repos.paths.update_node(node_id, state=NodeState.PARTIAL)
+    script(api, stream=["复习提问。"])
+    assert (
+        api.client.post(f"/api/subjects/{subject_id}/review/start", json={"node_id": node_id}).status_code == 200
+    )
+    script(api, blocking=[verdict_json("pass")])
+    assert (
+        api.client.post(f"/api/subjects/{subject_id}/review/answer", json={"question": "第三次"}).status_code == 200
+    )
+
+    items = api.client.get(f"/api/subjects/{subject_id}/nodes/{node_id}/history").json()["items"]
+
+    assert [item["attempt_index"] for item in items] == [1, 2, 3]
 
 
 def test_note_can_be_edited_and_is_marked_as_user(api) -> None:

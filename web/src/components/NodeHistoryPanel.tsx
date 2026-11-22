@@ -53,8 +53,8 @@ export function NodeHistoryPanel({
             <div className="row-between">
               <span className="badge badge-node">{SOURCE_LABELS[record.source] ?? record.source}</span>
               <span className="muted small">
-                {/* attempt_index 从 0 起（后端按数组下标记），展示给人看要 +1 */}
-                第 {record.attempt_index + 1} 次 · {formatTime(record.created_at)}
+                {/* 后端从 1 起编号（第一个答案就是第 1 次）；老数据里可能有 0，兜底显示 1 */}
+                第 {Math.max(1, record.attempt_index)} 次 · {formatTime(record.created_at)}
               </span>
             </div>
             <p className="small">
