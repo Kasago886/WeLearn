@@ -296,273 +296,283 @@ export function TeachingPage() {
                   在档案里查看
                 </Link>
                 <button type="button" className="btn btn-sm" onClick={() => setHistoryNodeId(null)}>
-                  关闭
+                  返回教学
                 </button>
               </div>
             </div>
+            {/* 历史与教学区展示的是同一条问答，同时出现会让人以为是两次作答 */}
+            <p className="muted small">教学区已收起。关闭后可继续当前节点。</p>
             <NodeHistoryPanel subjectId={subjectId} nodeId={historyNodeId} />
           </section>
-        ) : null}
-        {paused ? (
-          <Banner tone="notice">
-            学习已暂停，作答通道已关闭。
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => act(subjectsApi.resume(subjectId))}>
-              继续学习
-            </button>
-          </Banner>
-        ) : null}
-        {completed ? (
-          <Banner tone="notice">本次学习的所有节点都已完成，可以回到主题列表开始新的主题。</Banner>
-        ) : null}
-
-        <div className="card">
-          <div className="row-between">
-            <h2>
-              {node ? `${data?.node_index ?? node.index}/${data?.node_total ?? state.path?.nodes.length ?? 1} · ${node.title}` : '当前节点'}
-              {node ? <NodeStateBadge state={node.state} /> : null}
-            </h2>
-            <div className="btn-row">
-              {paused ? (
-                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => act(subjectsApi.resume(subjectId))}>
-                  继续学习
-                </button>
-              ) : (
+        ) : (
+          <>
+            {paused ? (
+              <Banner tone="notice">
+                学习已暂停，作答通道已关闭。
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={busy || generating || completed}
-                  onClick={() => act(subjectsApi.pause(subjectId))}
+                  disabled={busy}
+                  onClick={() => act(subjectsApi.resume(subjectId))}
                 >
-                  暂停
+                  继续学习
                 </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy || generating || node === null || completed}
-                onClick={() => {
-                  if (window.confirm('确定跳过当前节点吗？它会记入薄弱点，之后可以复习补上。')) {
-                    setVerdict(null)
-                    setOptions(null)
-                    void stream.run(streamPaths.teachSkip(subjectId), undefined, handleEvent).then(afterTurn)
-                  }
-                }}
-              >
-                跳过本节点
-              </button>
-            </div>
-          </div>
+              </Banner>
+            ) : null}
+            {completed ? (
+              <Banner tone="notice">本次学习的所有节点都已完成，可以回到主题列表开始新的主题。</Banner>
+            ) : null}
 
-          {node ? (
-            <>
-              <p className="small muted">目标：{node.objective}</p>
-              {node.key_points.length > 0 ? (
-                <details open>
-                  <summary>本节点要点</summary>
-                  <ul className="small">
-                    {node.key_points.map((point) => (
-                      <li key={point}>{point}</li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
-              {node.summary_note ? (
-                <details>
-                  <summary>本节点小结</summary>
-                  <Markdown text={node.summary_note} />
-                </details>
-              ) : null}
-            </>
-          ) : (
-            <p className="muted">还没有进行中的节点，点击「开始学习」进入第一个节点。</p>
-          )}
-        </div>
-
-        <div className="card">
-          <Conversation>
-            {answers.map((record) => (
-              <div key={record.id} style={{ display: 'contents' }}>
-                <AssistantText text={record.question} />
-                <UserBubble text={record.answer} />
-                <div className="row row-assistant">
-                  <div style={{ maxWidth: '88%', width: '100%' }}>
-                    <VerdictCard
-                      payload={{
-                        verdict: record.verdict,
-                        confidence: record.confidence ?? 0,
-                        feedback: record.feedback,
-                        hit_points: record.hit_points,
-                        missing_points: record.missing_points,
-                      }}
-                    />
-                  </div>
+            <div className="card">
+              <div className="row-between">
+                <h2>
+                  {node ? `${data?.node_index ?? node.index}/${data?.node_total ?? state.path?.nodes.length ?? 1} · ${node.title}` : '当前节点'}
+                  {node ? <NodeStateBadge state={node.state} /> : null}
+                </h2>
+                <div className="btn-row">
+                  {paused ? (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => act(subjectsApi.resume(subjectId))}>
+                      继续学习
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy || generating || completed}
+                      onClick={() => act(subjectsApi.pause(subjectId))}
+                    >
+                      暂停
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy || generating || node === null || completed}
+                    onClick={() => {
+                      if (window.confirm('确定跳过当前节点吗？它会记入薄弱点，之后可以复习补上。')) {
+                        setVerdict(null)
+                        setOptions(null)
+                        void stream.run(streamPaths.teachSkip(subjectId), undefined, handleEvent).then(afterTurn)
+                      }
+                    }}
+                  >
+                    跳过本节点
+                  </button>
                 </div>
               </div>
-            ))}
 
-            {showPendingAnswer ? <UserBubble text={pendingAnswer ?? ''} /> : null}
-
-            {pendingQuestion ? <AssistantText text={pendingQuestion} /> : null}
-
-            {stream.streaming || stream.text ? (
-              <StreamingBubble
-                text={stream.text}
-                reasoning={stream.reasoning}
-                streaming={stream.streaming}
-                stopped={stream.stopped}
-                showReasoning={showReasoning}
-              />
-            ) : null}
-          </Conversation>
-
-          {showFloatingVerdict ? (
-            <div className="row row-assistant">
-              <div style={{ maxWidth: '88%', width: '100%' }}>
-                <VerdictCard payload={verdict} />
-              </div>
-            </div>
-          ) : null}
-
-          <form
-            className="composer"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const text = answer.trim()
-              if (text && canAnswer) submit(text)
-            }}
-          >
-            <textarea
-              aria-label="你的回答"
-              value={answer}
-              disabled={!canAnswer && !generating}
-              placeholder={
-                pendingQuestion
-                  ? '写出你的理解，尽量讲清关键点'
-                  : '点击「开始学习」让老师讲解并提出检查点问题'
-              }
-              onChange={(event) => setAnswer(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  event.currentTarget.form?.requestSubmit()
-                }
-              }}
-            />
-            <div className="composer-actions">
-              {generating ? (
-                <button type="button" className="btn" onClick={stream.stop}>
-                  停止生成
-                </button>
+              {node ? (
+                <>
+                  <p className="small muted">目标：{node.objective}</p>
+                  {node.key_points.length > 0 ? (
+                    <details open>
+                      <summary>本节点要点</summary>
+                      <ul className="small">
+                        {node.key_points.map((point) => (
+                          <li key={point}>{point}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                  {node.summary_note ? (
+                    <details>
+                      <summary>本节点小结</summary>
+                      <Markdown text={node.summary_note} />
+                    </details>
+                  ) : null}
+                </>
               ) : (
-                <button type="submit" className="btn btn-primary" disabled={!answer.trim() || !canAnswer}>
-                  提交作答
-                </button>
+                <p className="muted">还没有进行中的节点，点击「开始学习」进入第一个节点。</p>
               )}
-              {!pendingQuestion && !generating && !completed && !paused ? (
-                <button type="button" className="btn" onClick={start}>
-                  {session.node_taught ? '继续学习' : '开始学习'}
+            </div>
+
+            <div className="card">
+              <Conversation>
+                {answers.map((record) => (
+                  <div key={record.id} style={{ display: 'contents' }}>
+                    <AssistantText text={record.question} />
+                    <UserBubble text={record.answer} />
+                    <div className="row row-assistant">
+                      <div style={{ maxWidth: '88%', width: '100%' }}>
+                        <VerdictCard
+                          payload={{
+                            verdict: record.verdict,
+                            confidence: record.confidence ?? 0,
+                            feedback: record.feedback,
+                            hit_points: record.hit_points,
+                            missing_points: record.missing_points,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                {showPendingAnswer ? <UserBubble text={pendingAnswer ?? ''} /> : null}
+
+                {pendingQuestion ? <AssistantText text={pendingQuestion} /> : null}
+
+                {stream.streaming || stream.text ? (
+                  <StreamingBubble
+                    text={stream.text}
+                    reasoning={stream.reasoning}
+                    streaming={stream.streaming}
+                    stopped={stream.stopped}
+                    showReasoning={showReasoning}
+                  />
+                ) : null}
+              </Conversation>
+
+              {showFloatingVerdict ? (
+                <div className="row row-assistant">
+                  <div style={{ maxWidth: '88%', width: '100%' }}>
+                    <VerdictCard payload={verdict} />
+                  </div>
+                </div>
+              ) : null}
+
+              <form
+                className="composer"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const text = answer.trim()
+                  if (text && canAnswer) submit(text)
+                }}
+              >
+                <textarea
+                  aria-label="你的回答"
+                  value={answer}
+                  disabled={!canAnswer && !generating}
+                  placeholder={
+                    pendingQuestion
+                      ? '写出你的理解，尽量讲清关键点'
+                      : '点击「开始学习」让老师讲解并提出检查点问题'
+                  }
+                  onChange={(event) => setAnswer(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault()
+                      event.currentTarget.form?.requestSubmit()
+                    }
+                  }}
+                />
+                <div className="composer-actions">
+                  {generating ? (
+                    <button type="button" className="btn" onClick={stream.stop}>
+                      停止生成
+                    </button>
+                  ) : (
+                    <button type="submit" className="btn btn-primary" disabled={!answer.trim() || !canAnswer}>
+                      提交作答
+                    </button>
+                  )}
+                  {!pendingQuestion && !generating && !completed && !paused ? (
+                    <button type="button" className="btn" onClick={start}>
+                      {session.node_taught ? '继续学习' : '开始学习'}
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+
+              {/* 教学动作条（FR-407 / FR-411 / FR-413） */}
+              <div className="btn-row" style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={generating || paused || completed || !pendingQuestion}
+                  title="按你连续失败的次数自动决定提示深浅"
+                  onClick={() => requestHint()}
+                >
+                  给点提示
                 </button>
+                <details className="inline-details">
+                  <summary className="small muted">指定提示级别</summary>
+                  <div className="btn-row" style={{ marginTop: 6 }}>
+                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(1)}>
+                      1 方向性
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(2)}>
+                      2 关键要素
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(3)}>
+                      3 近似答案
+                    </button>
+                  </div>
+                </details>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={generating || paused || completed}
+                  onClick={() => setAsking((value) => !value)}
+                >
+                  {asking ? '收起提问' : '穿插提问'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={generating || lastAction === null}
+                  title={lastAction === null ? '当前没有可重新生成的回复' : `上一步：${lastAction}`}
+                  onClick={regenerate}
+                >
+                  重新生成上一条
+                </button>
+              </div>
+
+              {asking ? (
+                <form
+                  className="composer"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    ask()
+                  }}
+                >
+                  <textarea
+                    aria-label="提问"
+                    value={question}
+                    placeholder="想问什么都可以，比如「这个和我学过的 XX 有什么区别」。答完会回到当前问题。"
+                    onChange={(event) => setQuestion(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        event.currentTarget.form?.requestSubmit()
+                      }
+                    }}
+                  />
+                  <div className="composer-actions">
+                    <button type="submit" className="btn btn-primary" disabled={!question.trim() || generating}>
+                      提问
+                    </button>
+                    <span className="muted small">不会计入作答</span>
+                  </div>
+                </form>
+              ) : null}
+
+              {hint ? (
+                <p className="node-state-notice">
+                  本轮给出的是 <strong>第 {hint.level} 级：{hint.label}</strong>
+                  {hint.question ? ` · 问题没有变：${hint.question}` : ''}
+                </p>
               ) : null}
             </div>
-          </form>
 
-          {/* 教学动作条（FR-407 / FR-411 / FR-413） */}
-          <div className="btn-row" style={{ marginTop: 8 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={generating || paused || completed || !pendingQuestion}
-              title="按你连续失败的次数自动决定提示深浅"
-              onClick={() => requestHint()}
-            >
-              给点提示
-            </button>
-            <details className="inline-details">
-              <summary className="small muted">指定提示级别</summary>
-              <div className="btn-row" style={{ marginTop: 6 }}>
-                <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(1)}>
-                  1 方向性
-                </button>
-                <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(2)}>
-                  2 关键要素
-                </button>
-                <button type="button" className="btn btn-sm" disabled={generating} onClick={() => requestHint(3)}>
-                  3 近似答案
-                </button>
-              </div>
-            </details>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={generating || paused || completed}
-              onClick={() => setAsking((value) => !value)}
-            >
-              {asking ? '收起提问' : '穿插提问'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={generating || lastAction === null}
-              title={lastAction === null ? '当前没有可重新生成的回复' : `上一步：${lastAction}`}
-              onClick={regenerate}
-            >
-              重新生成上一条
-            </button>
-          </div>
-
-          {asking ? (
-            <form
-              className="composer"
-              onSubmit={(event) => {
-                event.preventDefault()
-                ask()
-              }}
-            >
-              <textarea
-                aria-label="提问"
-                value={question}
-                placeholder="想问什么都可以，比如「这个和我学过的 XX 有什么区别」。答完会回到当前问题。"
-                onChange={(event) => setQuestion(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    event.currentTarget.form?.requestSubmit()
-                  }
+            {needsDecision && options === null && !generating ? (
+              <OptionsCard
+                payload={{
+                  kind: 'exhausted',
+                  choices: ['reteach', 'show_answer', 'advance'],
+                  message: '这个节点已经尝试多次。你可以选择：继续换个角度重讲、查看参考答案，或直接进入下一个节点。',
+                  directions: ['simpler', 'example', 'hint'],
                 }}
+                disabled={busy}
+                onDecide={decide}
               />
-              <div className="composer-actions">
-                <button type="submit" className="btn btn-primary" disabled={!question.trim() || generating}>
-                  提问
-                </button>
-                <span className="muted small">不会计入作答</span>
-              </div>
-            </form>
-          ) : null}
+            ) : null}
 
-          {hint ? (
-            <p className="node-state-notice">
-              本轮给出的是 <strong>第 {hint.level} 级：{hint.label}</strong>
-              {hint.question ? ` · 问题没有变：${hint.question}` : ''}
-            </p>
-          ) : null}
-        </div>
-
-        {needsDecision && options === null && !generating ? (
-          <OptionsCard
-            payload={{
-              kind: 'exhausted',
-              choices: ['reteach', 'show_answer', 'advance'],
-              message: '这个节点已经尝试多次。你可以选择：继续换个角度重讲、查看参考答案，或直接进入下一个节点。',
-              directions: ['simpler', 'example', 'hint'],
-            }}
-            disabled={busy}
-            onDecide={decide}
-          />
-        ) : null}
-
-        {options !== null && !generating ? (
-          <OptionsCard payload={options} disabled={busy} onDecide={decide} />
-        ) : null}
+            {options !== null && !generating ? (
+              <OptionsCard payload={options} disabled={busy} onDecide={decide} />
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   )
