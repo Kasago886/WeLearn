@@ -198,6 +198,47 @@ export interface StudyNote {
   updated_at: string | null
 }
 
+/** 主题资料（FR-1001~FR-1003）：上传的文件或收录的网页。 */
+export interface SubjectDocument {
+  id: string
+  subject_id: string
+  source: 'file' | 'url'
+  filename: string
+  mime: string
+  size_bytes: number
+  parser: 'local' | 'deepseek' | 'url'
+  status: 'parsed' | 'failed'
+  usable: boolean
+  file_id: string | null
+  purpose: string | null
+  url: string | null
+  char_count: number
+  preview: string
+  error: string | null
+  created_at: string | null
+}
+
+export interface DocumentList {
+  items: SubjectDocument[]
+  limits: { max_documents: number; max_bytes: number }
+}
+
+/** 网页搜索结果（FR-1004）。 */
+export interface WebResultItem {
+  title: string
+  url: string
+  snippet: string
+  summary: string
+  site_name: string
+  published_at: string
+}
+
+export interface WebSearchResult {
+  provider: string
+  query: string
+  items: WebResultItem[]
+}
+
 /** 薄弱点条目带上所属节点信息，便于在档案/复习页直接展示位置。 */
 export interface WeakPointWithNode extends WeakPoint {
   node_title: string
@@ -410,6 +451,16 @@ export interface Settings {
   log_retention_days: number
   /** 工具调用开关（FR-714）；开启后历史思维链会回传，上下文与费用都会上升。 */
   tools_enabled: boolean
+  /** 资料解析方式（FR-1001）：auto = 本地优先、失败再走接口；local = 只用本地；deepseek = 只用接口。 */
+  document_parser: 'auto' | 'local' | 'deepseek'
+  /** 接口解析的精度（FR-1002）：文字 / 图文混排。 */
+  document_parse_purpose: 'text_recognition' | 'rich_layout_recognition'
+  /** 网页搜索来源（FR-1004）：off = 关闭；deepseek = 官方搜索接口；custom = 兼容同一形状的第三方端点。 */
+  web_search_provider: 'off' | 'deepseek' | 'custom'
+  /** 自定义搜索服务的地址（形如 https://host/v1/tools）。 */
+  web_search_base_url: string
+  /** 第三方搜索服务的 Key 状态（FR-1005）；只回掩码，明文永不回传。 */
+  web_search_key: { configured: boolean; masked: string | null }
   /** 生效价表（元 / 百万 token，高峰价）；保存时整体替换。 */
   price_table: Record<string, Record<string, number>>
   /** 是否已设置访问口令（FR-903）；口令本身永不回传。 */
@@ -551,6 +602,7 @@ export type SseEventType =
   | 'path'
   | 'options'
   | 'hint'
+  | 'sources'
   | 'error'
   | 'done'
 
@@ -612,6 +664,18 @@ export interface HintPayload {
   level: number
   label: string
   question: string
+}
+
+/** 联网查证引用的一条网页（FR-1004）。编号与回答正文里的 [n] 对应。 */
+export interface SourceItemPayload {
+  title: string
+  url: string
+  snippet: string
+  site_name: string
+}
+
+export interface SourcesPayload {
+  items: SourceItemPayload[]
 }
 
 /** 提示级别（1 方向性 / 2 关键要素 / 3 近似答案）。 */

@@ -11,6 +11,7 @@ import type {
   AuthVerify,
   Balance,
   CompletionReport,
+  DocumentList,
   ExportPayload,
   Health,
   LearningPath,
@@ -25,12 +26,14 @@ import type {
   Settings,
   StudyNote,
   Subject,
+  SubjectDocument,
   SubjectListItem,
   SubjectStateView,
   TeachingView,
   TestConnectionResult,
   UsageSummary,
   WeakPointWithNode,
+  WebSearchResult,
 } from './types'
 
 export interface SubjectCreatePayload {
@@ -107,6 +110,7 @@ export const streamPaths = {
   teachHint: (id: string) => `/api/subjects/${id}/teach/hint`,
   teachAsk: (id: string) => `/api/subjects/${id}/teach/ask`,
   teachDiagram: (id: string) => `/api/subjects/${id}/teach/diagram`,
+  teachWeb: (id: string) => `/api/subjects/${id}/teach/web`,
   teachRegenerate: (id: string) => `/api/subjects/${id}/teach/regenerate`,
   pathRegenerateNode: (id: string, nodeId: string) =>
     `/api/subjects/${id}/path/nodes/${nodeId}/regenerate`,
@@ -129,11 +133,34 @@ export const searchApi = {
   },
 }
 
+/** 网页搜索（FR-1004）：按设置里的来源调用，与主题内的资料搜索无关。 */
+export const webSearchApi = {
+  search: (query: string, count = 5) => api.post<WebSearchResult>('/api/search/web', { query, count }),
+}
+
+/** 主题资料（FR-1001~FR-1003）。上传走 multipart，解析可能要等几秒。 */
+export const documentsApi = {
+  list: (subjectId: string) => api.get<DocumentList>(`/api/subjects/${subjectId}/documents`),
+  upload: (subjectId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.postForm<{ document: SubjectDocument }>(`/api/subjects/${subjectId}/documents`, form)
+  },
+  addUrl: (subjectId: string, url: string) =>
+    api.post<{ document: SubjectDocument }>(`/api/subjects/${subjectId}/documents/url`, { url }),
+  remove: (subjectId: string, documentId: string) =>
+    api.del<void>(`/api/subjects/${subjectId}/documents/${documentId}`),
+}
+
 export const settingsApi = {
   get: () => api.get<{ settings: Settings }>('/api/settings'),
   save: (payload: Record<string, unknown>) => api.put<{ settings: Settings }>('/api/settings', payload),
   saveApiKey: (apiKey: string) =>
     api.put<{ configured: boolean; source: string; masked: string | null }>('/api/settings/api-key', {
+      api_key: apiKey,
+    }),
+  saveWebSearchKey: (apiKey: string) =>
+    api.put<{ configured: boolean; masked: string | null }>('/api/settings/web-search-key', {
       api_key: apiKey,
     }),
   testConnection: (model?: string) =>

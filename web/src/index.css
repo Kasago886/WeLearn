@@ -619,6 +619,70 @@ textarea {
   margin: 0;
 }
 
+/* 主题资料（FR-1001）：上传列表与正文预览 */
+.doc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.doc-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.doc-item .row-between {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.doc-preview {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+  max-height: 200px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0 0;
+}
+
+/* 联网查证的来源列表（FR-1004） */
+.sources-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.sources-list li {
+  line-height: 1.5;
+}
+
+.sources-list .source-url {
+  color: var(--muted);
+  font-size: 0.8rem;
+  word-break: break-all;
+}
+
+.badge-warn {
+  background: var(--warn-weak);
+  border-color: #f0d9b5;
+  color: var(--warn);
+}
+
+.badge-ok {
+  background: var(--ok-weak);
+  border-color: #bfe4cc;
+  color: var(--ok);
+}
+
 .banner {
   display: flex;
   align-items: center;

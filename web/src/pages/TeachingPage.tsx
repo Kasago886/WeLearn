@@ -3,7 +3,16 @@ import { Link } from 'react-router-dom'
 
 import { errorMessage } from '../api/client'
 import { settingsApi, subjectsApi, streamPaths } from '../api/endpoints'
-import type { AnswerRecord, HintPayload, NodeDecision, OptionsPayload, SseEvent, VerdictPayload } from '../api/types'
+import type {
+  AnswerRecord,
+  HintPayload,
+  NodeDecision,
+  OptionsPayload,
+  SourceItemPayload,
+  SourcesPayload,
+  SseEvent,
+  VerdictPayload,
+} from '../api/types'
 import { Banner, Spinner, VerdictCard } from '../components/Banner'
 import { AssistantText, Conversation, StreamingBubble, UserBubble } from '../components/Conversation'
 import { Markdown } from '../components/Markdown'
@@ -126,6 +135,8 @@ export function TeachingPage() {
   const stream = useTurnStream()
   // 图与教学正文各自累计：共用一个流会让一张图把讲解覆盖掉
   const diagram = useTurnStream()
+  // 联网查证同理：回答来自网页，不该混进教学正文
+  const web = useTurnStream()
   const [verdict, setVerdict] = useState<VerdictPayload | null>(null)
   const [options, setOptions] = useState<OptionsPayload | null>(null)
   const [hint, setHint] = useState<HintPayload | null>(null)
@@ -140,6 +151,12 @@ export function TeachingPage() {
   const [diagramFocus, setDiagramFocus] = useState('')
   // 图是在哪个节点上生成的：换节点后旧图仍然留着（丢内容比多看一眼更糟），但必须标明出处
   const [diagramNodeId, setDiagramNodeId] = useState<string | null>(null)
+  const [webOpen, setWebOpen] = useState(false)
+  const [webQuery, setWebQuery] = useState('')
+  const [webSources, setWebSources] = useState<SourceItemPayload[]>([])
+  const [webError, setWebError] = useState<string | null>(null)
+  // 标记网页回答是哪个节点上的：换节点后答案仍在，但同样要标明出处
+  const [webNodeId, setWebNodeId] = useState<string | null>(null)
 
   const { data, error, reload } = useResource(() => subjectsApi.teaching(subjectId), [subjectId])
   // 思维链是否展示由设置决定（FR-713）：写死成 true 会让"关闭展示"这个开关形同虚设
@@ -234,6 +251,28 @@ export function TeachingPage() {
     void diagram.run(streamPaths.teachDiagram(subjectId), { focus: diagramFocus.trim() })
   }
 
+  function handleWebEvent(event: SseEvent): void {
+    if (event.type === 'error') {
+      setWebError(String(event.data.message ?? '这一步没能完成，请重试。'))
+      return
+    }
+    if (event.type === 'sources') {
+      setWebSources((event.data as unknown as SourcesPayload).items ?? [])
+    }
+  }
+
+  /** 联网查证（FR-1004）：先搜索网页再作答。与穿插提问同属岔路，不改节点状态。 */
+  function askWeb(): void {
+    const text = webQuery.trim()
+    if (!text || anyStreaming) return
+    setWebOpen(true)
+    setWebError(null)
+    setWebSources([])
+    setWebNodeId(node?.id ?? null)
+    setWebQuery('')
+    void web.run(streamPaths.teachWeb(subjectId), { query: text }, handleWebEvent)
+  }
+
   /** 重新生成上一条回复（FR-413）。 */
   function regenerate(): void {
     if (anyStreaming || !lastAction) return
@@ -272,8 +311,8 @@ export function TeachingPage() {
   }
 
   const generating = stream.streaming
-  // 两条流写的是同一段会话记忆：一次只让它俩中的一个在跑，否则两轮增量会交错落库
-  const anyStreaming = generating || diagram.streaming
+  // 三条流写的都是同一段会话记忆：一次只让其中一个在跑，否则两轮增量会交错落库
+  const anyStreaming = generating || diagram.streaming || web.streaming
   const canAnswer = (data?.can_answer ?? state.can_answer) && !anyStreaming && !paused
 
   // 判定卡片会被写进作答记录（刷新后仍在），因此一旦服务端已经有了这张卡，
@@ -536,6 +575,15 @@ export function TeachingPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={anyStreaming || paused || completed || node === null}
+                  title="先搜索网页再回答；回答来自公开网页，不是教学材料"
+                  onClick={() => setWebOpen((value) => !value)}
+                >
+                  {webOpen ? '收起查证' : '联网查证'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
                   disabled={anyStreaming || lastAction === null}
                   title={lastAction === null ? '当前没有可重新生成的回复' : `上一步：${lastAction}`}
                   onClick={regenerate}
@@ -630,6 +678,77 @@ export function TeachingPage() {
                 ) : diagram.streaming ? null : (
                   <p className="muted small">还没有生成图。</p>
                 )}
+              </section>
+            ) : null}
+
+            {webOpen ? (
+              <section className="card" aria-label="联网查证">
+                <h2>联网查证</h2>
+                <p className="muted small">
+                  查证会用设置里选定的搜索来源（关闭 / DeepSeek / 自定义服务）。回答来自公开网页，
+                  <strong>不是本节点的教学材料</strong>，也不计入作答。
+                </p>
+                <form
+                  className="composer"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    askWeb()
+                  }}
+                >
+                  <input
+                    aria-label="想查证的问题"
+                    value={webQuery}
+                    disabled={web.streaming}
+                    placeholder="例如：核函数在 sklearn 里的实现叫什么"
+                    onChange={(event) => setWebQuery(event.target.value)}
+                  />
+                  <div className="composer-actions">
+                    {web.streaming ? (
+                      <button type="button" className="btn" onClick={web.stop}>
+                        停止生成
+                      </button>
+                    ) : (
+                      <button type="submit" className="btn btn-primary" disabled={anyStreaming || !webQuery.trim()}>
+                        查证
+                      </button>
+                    )}
+                  </div>
+                </form>
+                {webError ? <Banner>{webError}</Banner> : null}
+                {web.httpError ? <Banner>{web.httpError}</Banner> : null}
+                {webNodeId !== null && webNodeId !== (node?.id ?? null) ? (
+                  <p className="node-state-notice">
+                    这次查证是在节点「
+                    {(state.path?.nodes ?? []).find((item) => item.id === webNodeId)?.title ?? '（已删除）'}
+                    」上发起的，当前节点已换成「{node?.title ?? '（无）'}」。
+                  </p>
+                ) : null}
+                {web.text ? (
+                  <div className="diagram-body">
+                    <Markdown text={web.text} />
+                  </div>
+                ) : web.streaming ? null : (
+                  <p className="muted small">还没有结果。</p>
+                )}
+                {webSources.length > 0 ? (
+                  <>
+                    <p className="small muted" style={{ marginTop: 10 }}>
+                      来源（与正文里的 [n] 对应）：
+                    </p>
+                    <ol className="sources-list">
+                      {webSources.map((source) => (
+                        <li key={source.url}>
+                          <a href={source.url} target="_blank" rel="noreferrer">
+                            {source.title}
+                          </a>
+                          {source.site_name ? <span className="muted small"> · {source.site_name}</span> : null}
+                          <div className="muted small">{source.snippet}</div>
+                          <div className="source-url">{source.url}</div>
+                        </li>
+                      ))}
+                    </ol>
+                  </>
+                ) : null}
               </section>
             ) : null}
 

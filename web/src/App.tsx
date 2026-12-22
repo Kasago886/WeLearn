@@ -3,6 +3,7 @@ import { NavLink, Route, Routes } from 'react-router-dom'
 import { AuthPrompt } from './components/AuthPrompt'
 import { ArchivePage } from './pages/ArchivePage'
 import { AssessmentPage } from './pages/AssessmentPage'
+import { DocumentsPage } from './pages/DocumentsPage'
 import { NewSubjectPage } from './pages/NewSubjectPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { PathPage } from './pages/PathPage'
@@ -46,6 +47,7 @@ export default function App() {
             <Route index element={<StageRedirect />} />
             <Route path="assessment" element={<AssessmentPage />} />
             <Route path="path" element={<PathPage />} />
+            <Route path="documents" element={<DocumentsPage />} />
             <Route path="teach" element={<TeachingPage />} />
             <Route path="review" element={<ReviewPage />} />
             <Route path="archive" element={<ArchivePage />} />

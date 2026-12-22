@@ -213,6 +213,8 @@ export function SettingsPage() {
 
   const [apiKey, setApiKey] = useState('')
   const [keyMessage, setKeyMessage] = useState<string | null>(null)
+  const [searchKey, setSearchKey] = useState('')
+  const [searchKeyMessage, setSearchKeyMessage] = useState<string | null>(null)
   const [testModel, setTestModel] = useState('')
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null)
   const [usage, setUsage] = useState<UsageSummary | null>(null)
@@ -277,6 +279,7 @@ export function SettingsPage() {
     delete (payload as Partial<Settings>).data_dir
     delete (payload as Partial<Settings>).read_only_fields
     delete (payload as Partial<Settings>).api_key
+    delete (payload as Partial<Settings>).web_search_key
     // model_plan 是后端解析出的只读视图，提交回去没有意义
     delete (payload as Partial<Settings>).model_plan
     delete (payload as Partial<Settings>).access_token_enabled
@@ -781,6 +784,145 @@ export function SettingsPage() {
             因此这里只提供工具，不强制模型使用。
           </span>
         </div>
+      </div>
+
+      <div className="card">
+        <h2>资料与联网</h2>
+        <p className="muted small">
+          上传的讲义、论文与收录的网页（「资料」页签）按这里的方式解析，再作为参考资料进入讲解与路径规划。
+        </p>
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="document_parser">文件解析方式</label>
+            <select
+              id="document_parser"
+              value={draft.document_parser}
+              disabled={busy}
+              onChange={(event) => patch({ document_parser: event.target.value as Settings['document_parser'] })}
+            >
+              <option value="auto">本地优先，拆不出文字再走接口（推荐）</option>
+              <option value="local">只用本地解析（不花接口的钱）</option>
+              <option value="deepseek" disabled={draft.provider !== 'deepseek'}>
+                只用接口解析（DeepSeek Files API）
+                {draft.provider !== 'deepseek' ? ' · 当前接口类型不支持' : ''}
+              </option>
+            </select>
+            <span className="hint">
+              本地支持：纯文本、代码、PDF、DOCX、XLSX；PPT、扫描件等格式只能走接口解析。接口解析按页计费，
+              解析完会把正文整理成笔记存下来，后续只带需要的片段。
+            </span>
+          </div>
+          <div className="field">
+            <label htmlFor="document_parse_purpose">接口解析精度</label>
+            <select
+              id="document_parse_purpose"
+              value={draft.document_parse_purpose}
+              disabled={busy || draft.document_parser === 'local'}
+              onChange={(event) =>
+                patch({ document_parse_purpose: event.target.value as Settings['document_parse_purpose'] })
+              }
+            >
+              <option value="text_recognition">只取文字（便宜）</option>
+              <option value="rich_layout_recognition">图文混排（文字 + 文档里的图）</option>
+            </select>
+            <span className="hint">只对走接口解析的文档生效；取图会多花输入 token。</span>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="web_search_provider">网页搜索来源</label>
+          <select
+            id="web_search_provider"
+            value={draft.web_search_provider}
+            disabled={busy}
+            onChange={(event) => patch({ web_search_provider: event.target.value as Settings['web_search_provider'] })}
+          >
+            <option value="off">关闭（不联网）</option>
+            <option value="deepseek">DeepSeek 搜索接口（沿用上面的 API Key）</option>
+            <option value="custom">自定义服务（兼容 DeepSeek 搜索接口形状）</option>
+          </select>
+          <span className="hint">
+            用于教学页「联网查证」与「收录网页」。关闭时这些入口会直接说明未开启，不会偷偷联网。
+          </span>
+        </div>
+
+        {draft.web_search_provider === 'custom' ? (
+          <>
+            <div className="field">
+              <label htmlFor="web_search_base_url">自定义搜索服务地址</label>
+              <input
+                id="web_search_base_url"
+                value={draft.web_search_base_url}
+                disabled={busy}
+                placeholder="例如 https://search.example.com/v1/tools"
+                onChange={(event) => patch({ web_search_base_url: event.target.value })}
+              />
+              <span className="hint">
+                地址会分别接上 /search 与 /fetch，请求与响应形状与 DeepSeek 的 /v1/tools 一致。
+              </span>
+            </div>
+            <div className="field">
+              <label htmlFor="web_search_key">自定义搜索服务 Key（可选）</label>
+              <div className="row-between">
+                <input
+                  id="web_search_key"
+                  type="password"
+                  value={searchKey}
+                  disabled={busy}
+                  placeholder={
+                    draft.web_search_key.configured
+                      ? `当前：${draft.web_search_key.masked ?? '已配置'}`
+                      : '未配置（服务不需要鉴权时留空即可）'
+                  }
+                  onChange={(event) => setSearchKey(event.target.value)}
+                />
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || !searchKey.trim()}
+                    onClick={() => {
+                      setBusy(true)
+                      setSearchKeyMessage(null)
+                      void settingsApi
+                        .saveWebSearchKey(searchKey.trim())
+                        .then((body) => {
+                          patch({ web_search_key: body })
+                          setSearchKey('')
+                          setSearchKeyMessage('搜索 Key 已保存（仅以掩码显示）。')
+                        })
+                        .catch((cause: unknown) => setSearchKeyMessage(errorMessage(cause)))
+                        .finally(() => setBusy(false))
+                    }}
+                  >
+                    保存 Key
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy || !draft.web_search_key.configured}
+                    onClick={() => {
+                      if (!window.confirm('确定清除搜索服务的 Key 吗？')) return
+                      setBusy(true)
+                      void settingsApi
+                        .saveWebSearchKey('')
+                        .then((body) => {
+                          patch({ web_search_key: body })
+                          setSearchKeyMessage('已清除。')
+                        })
+                        .catch((cause: unknown) => setSearchKeyMessage(errorMessage(cause)))
+                        .finally(() => setBusy(false))
+                    }}
+                  >
+                    清除
+                  </button>
+                </div>
+              </div>
+              <span className="hint">只存密文，保存后界面只显示掩码（FR-1005）。</span>
+            </div>
+          </>
+        ) : null}
+        {searchKeyMessage ? <Banner tone="notice">{searchKeyMessage}</Banner> : null}
       </div>
 
       <div className="card">

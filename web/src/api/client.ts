@@ -109,15 +109,17 @@ export function resetAuthNotice(): void {
 }
 
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const isForm = body instanceof FormData
   let response: Response
   try {
     response = await fetch(path, {
       method,
       headers: {
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        // FormData 必须让浏览器自己带 boundary：手动设 Content-Type 会让服务端解析失败
+        ...(body === undefined || isForm ? {} : { 'Content-Type': 'application/json' }),
         ...authHeaders(),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       signal,
     })
   } catch (error) {
@@ -149,4 +151,6 @@ export const api = {
   put: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>('PUT', path, body, signal),
   patch: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>('PATCH', path, body, signal),
   del: <T>(path: string, signal?: AbortSignal) => request<T>('DELETE', path, undefined, signal),
+  /** 以 multipart/form-data 提交（文件上传）。 */
+  postForm: <T>(path: string, form: FormData, signal?: AbortSignal) => request<T>('POST', path, form, signal),
 }
