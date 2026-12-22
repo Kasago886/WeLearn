@@ -341,6 +341,25 @@ def test_v9_columns_and_tables_are_added_with_safe_defaults(tmp_path: Path) -> N
         db.dispose()
 
 
+def test_v10_mcp_servers_column_is_added_with_empty_default(tmp_path: Path) -> None:
+    """v10：MCP 外部工具配置列补到老库上；默认空数组 = 不接任何外部工具，升级不改行为。"""
+    db = Database.from_path(tmp_path / "old.db")
+    try:
+        db.init()
+        with db.engine.begin() as connection:
+            connection.execute(text("ALTER TABLE app_settings DROP COLUMN mcp_servers"))
+
+        assert "mcp_servers" not in column_names(db, "app_settings")
+
+        assert db.init() == SCHEMA_VERSION
+        assert "mcp_servers" in column_names(db, "app_settings")
+
+        service = SettingsService(db, {"WELEARN_DATA_DIR": str(tmp_path)})
+        assert service.load().mcp_servers == "[]"
+    finally:
+        db.dispose()
+
+
 def test_init_is_idempotent(tmp_path: Path) -> None:
     """每次启动都会跑升级流程，重复执行必须无害。"""
     db = Database.from_path(tmp_path / "fresh.db")

@@ -18,8 +18,11 @@
 用户就会看到整轮报错——而这本来是可以自愈的。
 """
 
+import contextlib
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,17 +43,95 @@ NOTE_CONTENT_LIMIT = 4000
 
 _WEAK_POINT_REASONS: dict[str, WeakPointReason] = {reason.value: reason for reason in WeakPointReason}
 
+BUILTIN_TOOL_LABELS: dict[str, str] = {
+    READ_ARCHIVE: "读取档案",
+    WRITE_NOTE: "写入笔记",
+    RECORD_WEAK_POINT: "记录薄弱点",
+}
+
+TOOL_SOURCE_BUILTIN = "builtin"
+TOOL_SOURCE_MCP = "mcp"
+
 ToolHandler = Callable[[dict[str, Any]], str]
+AsyncToolHandler = Callable[[dict[str, Any]], Awaitable[str]]
+
+
+@dataclass(frozen=True)
+class ToolInvocation:
+    """一次真正执行过的工具调用（给界面看"本轮用了什么、来自哪里"）。
+
+    只在工具**执行之后**产生：模型"想调用"与"真的调用了"是两件事，
+    前者可能因参数非法/工具不存在而落空，展示出来会让用户以为工具被用上了。
+    """
+
+    name: str
+    source: str = TOOL_SOURCE_BUILTIN
+    server: str = ""
+    """MCP 服务器名（内置工具为空）。"""
+    tool: str = ""
+    """原始工具名（内置工具即 name；MCP 为服务器声明的名字）。"""
+    label: str = ""
+    ok: bool = True
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "source": self.source,
+            "server": self.server,
+            "tool": self.tool,
+            "label": self.label,
+            "ok": self.ok,
+        }
+
+
+ToolInvocationCallback = Callable[[ToolInvocation], None]
+_tool_invocation_sink: ContextVar[ToolInvocationCallback | None] = ContextVar(
+    "welearn_tool_invocation_sink", default=None
+)
+
+
+@contextmanager
+def capture_tool_invocations(callback: ToolInvocationCallback) -> Iterator[None]:
+    """在 ``with`` 块内执行的工具调用都会回调一次；按 asyncio 任务隔离。
+
+    为什么用 contextvar 而不是逐层传参：工具在 ``RoundExecutor`` 的深处执行，
+    "本轮用了哪些工具"只有 SSE 层关心。逐层传参要把回调穿过教学/测评/规划的全部签名；
+    contextvar 天然做到"一次请求一份"，并发请求之间也不会串。
+    """
+    token = _tool_invocation_sink.set(callback)
+    try:
+        yield
+    finally:
+        _tool_invocation_sink.reset(token)
+
+
+def notify_tool_invocation(invocation: ToolInvocation) -> None:
+    """把一次工具调用通知给当前的收集者（没有收集者时什么也不做）。"""
+    sink = _tool_invocation_sink.get()
+    if sink is None:
+        return
+    # 展示用回调出错不能影响工具执行
+    with contextlib.suppress(Exception):
+        sink(invocation)
 
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """一个工具的定义：给模型看的描述 + 本地真正的处理函数。"""
+    """一个工具的定义：给模型看的描述 + 本地（或外部）真正的处理函数。
+
+    ``handler`` 是同步本地函数（内置工具）；``async_handler`` 用于需要 await 的工具
+    （MCP 外部工具走网络/子进程）。执行器只走 :meth:`ToolRegistry.execute_async`，
+    同步 :meth:`ToolRegistry.execute` 留给只接了内置工具的测试与简单调用。
+    """
 
     name: str
     description: str
     parameters: dict[str, Any]
-    handler: ToolHandler
+    handler: ToolHandler | None = None
+    async_handler: AsyncToolHandler | None = None
+    source: str = TOOL_SOURCE_BUILTIN
+    server: str = ""
+    tool_name: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         """转成请求体 ``tools[]`` 的元素（OpenAI 兼容的 function 形式）。"""
@@ -68,6 +149,7 @@ class ToolRegistry:
     """按名字索引的工具集合。
 
     保持**注册顺序**不变：``tools`` 数组每轮都一样，才不会破坏缓存前缀（FR-720）。
+    外部工具（MCP）由调用方排序后追加在末尾（见 :meth:`extend`）。
     """
 
     def __init__(self, specs: Sequence[ToolSpec] = ()) -> None:
@@ -83,8 +165,44 @@ class ToolRegistry:
         """请求体的 ``tools`` 数组。"""
         return [spec.to_payload() for spec in self._specs.values()]
 
+    def find(self, name: str) -> ToolSpec | None:
+        return self._specs.get(name)
+
+    def extend(self, specs: Sequence[ToolSpec]) -> "ToolRegistry":
+        """把外部工具追加在后面，返回新注册表（不改原对象：改记忆/注册表都要显式）。"""
+        return ToolRegistry([*self._specs.values(), *specs])
+
     def execute(self, call: ToolCall) -> str:
-        """执行一次工具调用；**任何错误都返回文本**，绝不抛出。"""
+        """**同步**执行一次工具调用；任何错误都返回文本，绝不抛出。
+
+        只适用于同步 handler（内置工具）。执行器走 :meth:`execute_async`。
+        """
+        prepared = self._prepare(call)
+        if isinstance(prepared, str):
+            return prepared
+        spec, arguments = prepared
+        if spec.handler is None:
+            return _invalid(f"工具 {spec.name} 只能异步执行。")
+        return self._invoke_sync(spec, arguments)
+
+    async def execute_async(self, call: ToolCall) -> str:
+        """执行一次工具调用（支持异步 handler）；任何错误都返回文本，绝不抛出。"""
+        prepared = self._prepare(call)
+        if isinstance(prepared, str):
+            return prepared
+        spec, arguments = prepared
+        try:
+            if spec.async_handler is not None:
+                result = await spec.async_handler(arguments)
+            elif spec.handler is not None:
+                result = spec.handler(arguments)
+            else:
+                return _invalid(f"工具 {spec.name} 没有可用的实现。")
+        except Exception as exc:  # 工具内部的任何异常都不能让整轮失败
+            return _invalid(f"工具 {spec.name} 执行失败：{type(exc).__name__}: {exc}。请检查参数后重试。")
+        return result if isinstance(result, str) else str(result)
+
+    def _prepare(self, call: ToolCall) -> tuple[ToolSpec, dict[str, Any]] | str:
         spec = self._specs.get(call.name)
         if spec is None:
             available = ", ".join(self._specs) or "（无）"
@@ -98,12 +216,15 @@ class ToolRegistry:
         missing = _missing_required(spec.parameters, arguments)
         if missing:
             return _invalid(f"工具 {spec.name} 缺少必填参数：{', '.join(missing)}。请补齐后重试。")
+        return spec, arguments
 
+    @staticmethod
+    def _invoke_sync(spec: ToolSpec, arguments: dict[str, Any]) -> str:
+        assert spec.handler is not None
         try:
             result = spec.handler(arguments)
         except Exception as exc:  # 工具内部的任何异常都不能让整轮失败
             return _invalid(f"工具 {spec.name} 执行失败：{type(exc).__name__}: {exc}。请检查参数后重试。")
-
         return result if isinstance(result, str) else str(result)
 
 

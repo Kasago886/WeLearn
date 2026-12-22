@@ -51,6 +51,9 @@ class SseEventType(StrEnum):
     SOURCES = "sources"
     """联网查证用到的网页来源（FR-1004）。每轮最多一次，随回答一起下发。"""
 
+    TOOL = "tool"
+    """本轮实际执行了一次工具调用（FR-1009）：工具名、来源（内置 / MCP 服务器）。"""
+
     ERROR = "error"
     """可操作的错误（已分类，不含敏感信息）。"""
 
@@ -201,6 +204,21 @@ class SourcesPayload(BaseModel):
     """网页来源列表（FR-1004）。与回答正文里的 ``[n]`` 标记按顺序对应。"""
 
     items: list[SourceItemPayload] = Field(default_factory=list)
+
+
+class ToolUsePayload(BaseModel):
+    """本轮实际执行的一次工具调用（FR-1009）。
+
+    工具执行完才下发（模型"想调用"与"真的调用了"是两件事）。``source`` 区分内建工具与
+    外部 MCP 服务器，``server`` 是服务器名——界面要能说清"这个工具是从哪来的"。
+    """
+
+    name: str
+    source: str = "builtin"
+    server: str = ""
+    tool: str = ""
+    label: str = ""
+    ok: bool = True
 
 
 class SseFrame(BaseModel):

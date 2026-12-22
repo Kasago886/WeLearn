@@ -49,7 +49,14 @@ from app.services.llm.memory import (
 )
 from app.services.llm.policy import ModelPolicy
 from app.services.llm.result import RoundResult
-from app.services.llm.tools import ToolRegistry
+from app.services.llm.tools import (
+    BUILTIN_TOOL_LABELS,
+    TOOL_SOURCE_MCP,
+    ToolInvocation,
+    ToolRegistry,
+    ToolSpec,
+    notify_tool_invocation,
+)
 
 DeltaCallback = Callable[[StreamEvent], None]
 
@@ -305,7 +312,7 @@ class RoundExecutor:
                     self._log.info(
                         f"丢弃工具中间轮的正文 purpose={purpose.value} chars={len(capture.content_text)}"
                     )
-                self._apply_tool_calls(working, capture)
+                await self._apply_tool_calls(working, capture)
                 tool_rounds += 1
         except LlmError as exc:
             return self._fail(exc, purpose, choice.model, usage, _elapsed_ms(started))
@@ -397,7 +404,7 @@ class RoundExecutor:
                     tool_calls=list(result.tool_calls),
                     usage=result.usage,
                 )
-                self._apply_tool_calls(working, capture)
+                await self._apply_tool_calls(working, capture)
                 tool_rounds += 1
         except LlmError as exc:
             return self._fail(exc, purpose, choice.model, usage, _elapsed_ms(started))
@@ -444,7 +451,7 @@ class RoundExecutor:
     # 内部实现
     # ------------------------------------------------------------------ #
 
-    def _apply_tool_calls(self, working: Memory, capture: _RoundCapture) -> None:
+    async def _apply_tool_calls(self, working: Memory, capture: _RoundCapture) -> None:
         """把中间轮的 ``assistant(tool_calls)`` 与工具结果写进**本轮工作副本**。
 
         只写副本、不写正式记忆：中间轮之后如果模型调用失败，整轮不提交，
@@ -458,19 +465,41 @@ class RoundExecutor:
             )
         )
         for call in capture.tool_calls:
-            working.add_message_to_last_round(tool_message(call.id, self._execute_tool(call)))
+            working.add_message_to_last_round(tool_message(call.id, await self._execute_tool(call)))
 
-    def _execute_tool(self, call: ToolCall) -> str:
+    async def _execute_tool(self, call: ToolCall) -> str:
         """执行一次工具调用；**任何错误都变成给模型看的结果文本**（见 tools 模块说明）。"""
         if self._tools is None:
             return "错误：当前会话没有可用的工具。"
+        spec = self._tools.find(call.name)
         try:
-            result = self._tools.execute(call)
-        except Exception as exc:  # 兜底：execute 本身保证不抛，这里防的是将来改坏
+            result = await self._tools.execute_async(call)
+        except Exception as exc:  # 兜底：execute_async 本身保证不抛，这里防的是将来改坏
             self._log.warning(f"工具执行异常（已转为错误文本） name={call.name} {type(exc).__name__}: {exc}")
             result = f"错误：工具 {call.name} 执行失败（{type(exc).__name__}）。请换一种做法或先读档案。"
         self._log.info(f"工具调用 name={call.name} id={call.id} chars={len(result)}")
+        self._report_tool_invocation(call, spec, result)
         return result
+
+    def _report_tool_invocation(self, call: ToolCall, spec: ToolSpec | None, result: str) -> None:
+        """把"这次真的用了哪个工具、来自哪里"告诉界面（比如"MCP 外部工具 · 搜索"）。"""
+        source = spec.source if spec is not None else "builtin"
+        server = spec.server if spec is not None else ""
+        original = (spec.tool_name if spec is not None and spec.tool_name else call.name)
+        if source == TOOL_SOURCE_MCP:
+            label = f"{server} · {original}" if server else original
+        else:
+            label = BUILTIN_TOOL_LABELS.get(original, original)
+        notify_tool_invocation(
+            ToolInvocation(
+                name=call.name,
+                source=source,
+                server=server,
+                tool=original,
+                label=label,
+                ok=not result.startswith("错误："),
+            )
+        )
 
     def _prepare(self, user_prompt: str | None, system_prompt: str | None) -> Memory:
         working = self._memory.snapshot()

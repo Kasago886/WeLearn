@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.infra.storage.models import Base, SchemaVersionRow, utcnow
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 """当前表结构版本。
 
 - v1：设置、密钥、会话记忆、用量（P0/P1）。
@@ -57,6 +57,9 @@ SCHEMA_VERSION = 9
     来源（关闭 / DeepSeek / 自定义兼容端点，FR-1004）；
   - 新表 ``subject_document``（主题资料，FR-1001~FR-1003）与 ``named_secret``
     （具名密文，存第三方搜索服务的 Key，FR-1005）。
+- v10（P7）：
+  - ``app_settings.mcp_servers``：MCP 外部工具配置（JSON 数组文本，FR-1007）。
+    留空即走默认（空数组，不接任何外部工具）——老库升级后行为不变。
 
 升级策略有两条，都是幂等的，因此对"全新库"与"已有库"都安全：
 
@@ -103,6 +106,8 @@ _COLUMN_UPGRADES: tuple[tuple[str, str, str], ...] = (
     ("app_settings", "document_parse_purpose", "VARCHAR(32)"),
     ("app_settings", "web_search_provider", "VARCHAR(16)"),
     ("app_settings", "web_search_base_url", "VARCHAR(300)"),
+    # v10（P7）：MCP 外部工具配置留空即空数组（不接外部工具）
+    ("app_settings", "mcp_servers", "TEXT"),
 )
 
 

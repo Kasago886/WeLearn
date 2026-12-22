@@ -42,6 +42,7 @@ def create_app(env: Mapping[str, str] | None = None) -> FastAPI:
         yield
         await app.state.ctx.llm.aclose()
         await app.state.stack.web_search.aclose()
+        await app.state.stack.mcp.aclose()
         app.state.ctx.close()
 
     app = FastAPI(title="WeLearn", version="0.1.0", lifespan=lifespan)

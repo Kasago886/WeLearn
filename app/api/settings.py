@@ -61,6 +61,8 @@ class SettingsRequest(BaseModel):
     document_parse_purpose: Literal["text_recognition", "rich_layout_recognition"] = "text_recognition"
     web_search_provider: Literal["off", "deepseek", "custom"] = "off"
     web_search_base_url: str = Field(default="", max_length=300)
+    # MCP 外部工具（FR-1007）：JSON 数组文本；形状由 AppSettings 的校验器把关（不合法 → 422）
+    mcp_servers: str = Field(default="[]", max_length=20000)
     # 单价表（FR-706）：逐模型覆盖，留空则使用内置默认价目；单位「元 / 百万 token」
     price_table: dict[str, dict[str, float]] = Field(default_factory=dict)
     # 访问口令（FR-903）：None = 保持现状，"" = 清除，非空 = 设为新口令。
@@ -80,6 +82,12 @@ class WebSearchKeyRequest(BaseModel):
 
 class TestConnectionRequest(BaseModel):
     model: str | None = None
+
+
+class McpTestRequest(BaseModel):
+    """外部工具连通性探测（FR-1010）：传草稿里的 JSON 文本，不读也不改已保存的设置。"""
+
+    mcp_servers: str = Field(default="[]", max_length=20000)
 
 
 def _settings_payload(settings: AppSettings, ctx: AppContext, policy: ModelPolicy) -> dict[str, Any]:
@@ -118,6 +126,7 @@ def _settings_payload(settings: AppSettings, ctx: AppContext, policy: ModelPolic
         "document_parse_purpose": settings.document_parse_purpose,
         "web_search_provider": settings.web_search_provider,
         "web_search_base_url": settings.web_search_base_url,
+        "mcp_servers": settings.mcp_servers,
         # 第三方搜索服务的 Key 同样只报"是否已配置"，明文永不回传（FR-1005）
         "web_search_key": {
             "configured": ctx.secrets.has_named_secret(WEB_SEARCH_SECRET),
@@ -144,6 +153,27 @@ def _settings_payload(settings: AppSettings, ctx: AppContext, policy: ModelPolic
             "masked": ctx.secrets.masked_hint(),
         },
     }
+
+
+def _validation_detail(exc: Any) -> list[dict[str, Any]]:
+    """把 pydantic 的校验错误收成可 JSON 序列化、前端能直接显示的形状。
+
+    ``exc.errors()`` 的 ``ctx.error`` 是异常对象本身（自定义校验器抛 ValueError 时），
+    直接丢给 JSONResponse 会 500；这里只保留位置与面向用户的文案。
+    """
+    detail: list[dict[str, Any]] = []
+    for error in exc.errors()[:3]:
+        message = str(error.get("msg", ""))
+        if message.startswith("Value error, "):
+            message = message[len("Value error, ") :]
+        detail.append(
+            {
+                "loc": [str(part) for part in error.get("loc", ())],
+                "msg": message,
+                "type": str(error.get("type", "")),
+            }
+        )
+    return detail
 
 
 @router.get("/settings")
@@ -177,7 +207,9 @@ def put_settings(
     except ValidationError as exc:
         from fastapi import HTTPException, status
 
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.errors()[:3]) from exc
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_validation_detail(exc)
+        ) from exc
 
     saved = ctx.settings_service.save(candidate)
     ctx.refresh_settings(saved)
@@ -220,6 +252,44 @@ async def test_connection(
         "category": result.category,
         "latency_ms": result.latency_ms,
         "model": model,
+    }
+
+
+@router.post("/settings/mcp/test")
+async def test_mcp_servers(
+    payload: McpTestRequest,
+    stack: LearningStack = Depends(get_stack),
+) -> dict[str, Any]:
+    """逐个探测 MCP 服务器：握手 + 列工具，返回每个服务器的状态与工具清单（FR-1010）。
+
+    用请求里的草稿配置而不是已保存设置：用户在设置页刚写完、还没点保存时就要能测。
+    """
+    from fastapi import HTTPException, status
+
+    from app.infra.mcp.config import McpConfigError, parse_mcp_servers
+
+    try:
+        configs = parse_mcp_servers(payload.mcp_servers)
+    except McpConfigError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    results = await stack.mcp.test_servers(configs)
+    return {
+        "results": [
+            {
+                "name": item.name,
+                "transport": item.transport,
+                "enabled": item.enabled,
+                "ok": item.ok,
+                "message": item.message,
+                "latency_ms": item.latency_ms,
+                "tools": [
+                    {"name": tool.name, "tool": tool.tool, "description": tool.description}
+                    for tool in item.tools
+                ],
+            }
+            for item in results
+        ]
     }
 
 

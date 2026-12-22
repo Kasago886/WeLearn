@@ -14,12 +14,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 from sqlalchemy import select
 
 from app.contracts.schemas import LlmPurpose, ReasoningEffort
 from app.infra.llm.providers import DEFAULT_PROVIDER, ProviderKind
 from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
+from app.infra.mcp.config import McpConfigError, parse_mcp_servers
 from app.infra.storage.db import Database
 from app.infra.storage.models import AppSettingsRow
 
@@ -117,6 +118,18 @@ class AppSettings(BaseModel):
     # 网页搜索来源（FR-1004）：off = 关闭；deepseek = 官方搜索接口；custom = 兼容同一形状的第三方端点
     web_search_provider: Literal["off", "deepseek", "custom"] = "off"
     web_search_base_url: str = ""
+    # MCP 外部工具（FR-1007）：JSON 数组文本，每项一个服务器；默认空数组 = 不接外部工具
+    mcp_servers: str = Field(default="[]", max_length=20000)
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _check_mcp_servers(cls, value: str) -> str:
+        """保存前就校验配置形状：错在哪个服务器、哪个字段，直接说清楚（FR-1007）。"""
+        try:
+            parse_mcp_servers(value)
+        except McpConfigError as exc:
+            raise ValueError(str(exc)) from exc
+        return value.strip() or "[]"
 
     def paths_inverted(self) -> bool:
         """路径节点数区间是否颠倒。"""
@@ -161,6 +174,14 @@ def _sanitize(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
             try:
                 value = json.loads(value)
             except json.JSONDecodeError:
+                rejected.append(name)
+                continue
+
+        if name == "mcp_servers" and isinstance(value, str):
+            # 库里的脏数据按 FR-902 回退默认（空数组），不能让整份设置读崩
+            try:
+                parse_mcp_servers(value)
+            except McpConfigError:
                 rejected.append(name)
                 continue
 
@@ -297,6 +318,7 @@ class SettingsService:
             row.document_parse_purpose = to_store.document_parse_purpose
             row.web_search_provider = to_store.web_search_provider
             row.web_search_base_url = to_store.web_search_base_url
+            row.mcp_servers = to_store.mcp_servers
             session.add(row)
 
         self._log.info("设置已保存")
@@ -348,6 +370,7 @@ class SettingsService:
                 "document_parse_purpose": row.document_parse_purpose,
                 "web_search_provider": row.web_search_provider,
                 "web_search_base_url": row.web_search_base_url,
+                "mcp_servers": row.mcp_servers,
             }
 
     def _apply_env(self, settings: AppSettings) -> tuple[AppSettings, list[str]]:

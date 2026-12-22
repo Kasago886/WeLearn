@@ -261,15 +261,30 @@ class StubClient:
         route = self._route(messages, purpose)
         self._last_answer = self._last_user_text(messages)
 
-        # 演示工具调用（FR-714）：只在"第一次带 tools 的教学请求"上触发，
-        # 这样前端能看到"查档案 → 再讲解"的完整流程，又不会无限循环
+        # 演示工具调用（FR-714、FR-1009）：只在"第一次带 tools 的教学请求"上触发，
+        # 这样前端能看到"查档案 → 再讲解"的完整流程，又不会无限循环；
+        # 若配置了 MCP 外部工具，顺带调用第一个（用来演示界面上的"来源"归属）
         if tools and not self._tool_used:
             self._tool_used = True
-            yield StreamEvent(tool_calls=(ToolCall(id="stub-call-1", name="read_archive", arguments="{}"),))
-            yield StreamEvent(
-                usage=TokenUsage(prompt_tokens=80, cached_prompt_tokens=0, cache_miss_tokens=80, completion_tokens=10)
-            )
-            return
+            names = [
+                str(item.get("function", {}).get("name", ""))
+                for item in tools
+                if isinstance(item, Mapping)
+            ]
+            calls: list[ToolCall] = []
+            if "read_archive" in names:
+                calls.append(ToolCall(id="stub-call-1", name="read_archive", arguments="{}"))
+            mcp_name = next((name for name in names if name.startswith("mcp__")), "")
+            if mcp_name:
+                calls.append(ToolCall(id="stub-call-2", name=mcp_name, arguments="{}"))
+            if calls:
+                yield StreamEvent(tool_calls=tuple(calls))
+                yield StreamEvent(
+                    usage=TokenUsage(
+                        prompt_tokens=80, cached_prompt_tokens=0, cache_miss_tokens=80, completion_tokens=10
+                    )
+                )
+                return
 
         text = {
             "explain": EXPLANATION,

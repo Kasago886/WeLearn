@@ -16,6 +16,7 @@ from typing import Any
 from app.contracts.events import (
     ErrorPayload,
     SseEventType,
+    ToolUsePayload,
     encode_frame,
 )
 from app.infra.llm.errors import LlmError
@@ -26,6 +27,7 @@ from app.services.learning.planning import PlanningError
 from app.services.learning.state import AnswerNotAllowedError
 from app.services.learning.teaching import TeachingError
 from app.services.learning.web_search import WebSearchError
+from app.services.llm.tools import ToolInvocation, capture_tool_invocations
 
 DeltaCallback = Callable[[StreamEvent], None]
 Turn = Any
@@ -64,9 +66,15 @@ class TurnStream:
         def on_delta(event: StreamEvent) -> None:
             queue.put_nowait(("delta", event))
 
+        def on_tool(invocation: ToolInvocation) -> None:
+            queue.put_nowait(("tool", invocation))
+
         async def run() -> None:
             try:
-                turn = await self._worker(on_delta)
+                # 工具在 RoundExecutor 深处执行：用按任务隔离的收集器把"本轮用了哪些工具"
+                # 变成 SSE 事件，而不必把回调穿过教学/测评/规划的全部签名
+                with capture_tool_invocations(on_tool):
+                    turn = await self._worker(on_delta)
                 queue.put_nowait(("turn", turn))
             except Exception as exc:  # 统一转成 error 事件，避免 SSE 流里抛出未处理异常
                 queue.put_nowait(("error", exc))
@@ -85,6 +93,10 @@ class TurnStream:
                     frame = self._delta_frame(payload)
                     if frame is not None:
                         yield frame
+                    continue
+
+                if kind == "tool":
+                    yield self._tool_frame(payload)
                     continue
 
                 if kind == "error":
@@ -109,6 +121,21 @@ class TurnStream:
             self._emitted = True
             return encode_frame(SseEventType.TOKEN, {"text": event.content})
         return None
+
+    @staticmethod
+    def _tool_frame(invocation: ToolInvocation) -> str:
+        """工具调用事件：界面据此显示"本轮用了什么工具、来自内置还是哪个外部服务器"（FR-1009）。"""
+        return encode_frame(
+            SseEventType.TOOL,
+            ToolUsePayload(
+                name=invocation.name,
+                source=invocation.source,
+                server=invocation.server,
+                tool=invocation.tool,
+                label=invocation.label,
+                ok=invocation.ok,
+            ),
+        )
 
     def _turn_frames(
         self,

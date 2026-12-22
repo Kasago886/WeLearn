@@ -79,6 +79,9 @@ class AppSettingsRow(Base):
     document_parse_purpose: Mapped[str | None] = mapped_column(String(32))
     web_search_provider: Mapped[str | None] = mapped_column(String(16))
     web_search_base_url: Mapped[str | None] = mapped_column(String(300))
+    # v10（P7）：MCP 外部工具配置（FR-1007）。整份 JSON 数组文本：服务器数量与形状由设置层解释，
+    # 加列不如存文本（与 purpose_overrides_json 同一取舍）
+    mcp_servers: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
