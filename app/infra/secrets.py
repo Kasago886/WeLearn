@@ -19,12 +19,15 @@ from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
 from app.infra.paths import DataPaths
 from app.infra.redaction import Redactor, mask_api_key
 from app.infra.storage.db import Database
-from app.infra.storage.models import ApiKeySecretRow
+from app.infra.storage.models import ApiKeySecretRow, NamedSecretRow
 
 ENV_API_KEY = "WELEARN_API_KEY"
 ENV_SECRET_KEY = "WELEARN_SECRET_KEY"
 
 SECRET_KEY_FILENAME = "secret.key"
+
+WEB_SEARCH_SECRET = "web_search"
+"""第三方网页搜索服务的 Key 在 :class:`SecretStore` 里的名字（FR-1005）。"""
 
 
 class SecretKeyError(RuntimeError):
@@ -125,6 +128,55 @@ class SecretStore:
         if self._env_api_key():
             return "env"
         return "db" if self._read_row() is not None else "none"
+
+    # ------------------------------------------------------------------ #
+    # 具名密文（第三方搜索服务的 Key，FR-1005）
+    # ------------------------------------------------------------------ #
+
+    def get_named_secret(self, name: str) -> str | None:
+        """读取一份具名密文的明文；未配置或解密失败返回 None。"""
+        row = self._read_named(name)
+        if row is None:
+            return None
+        try:
+            plain = self._fernet.decrypt(row.cipher.encode("utf-8")).decode("utf-8")
+        except (InvalidToken, UnicodeDecodeError):
+            self._log.error(f"密文 {name} 解密失败（密钥可能已更换），请重新录入")
+            return None
+        if not plain.strip():
+            return None
+        self._redactor.register(plain)
+        return plain
+
+    def has_named_secret(self, name: str) -> bool:
+        return bool(self.get_named_secret(name))
+
+    def named_secret_hint(self, name: str) -> str | None:
+        row = self._read_named(name)
+        return row.masked_hint if row is not None else None
+
+    def set_named_secret(self, name: str, value: str | None) -> str | None:
+        """保存或清除一份具名密文，返回掩码；空值表示清除。"""
+        text = (value or "").strip()
+        if not text:
+            with self._db.session() as session:
+                session.execute(delete(NamedSecretRow).where(NamedSecretRow.name == name))
+            self._log.info(f"密文 {name} 已清除")
+            return None
+
+        cipher = self._fernet.encrypt(text.encode("utf-8")).decode("utf-8")
+        with self._db.session() as session:
+            row = session.get(NamedSecretRow, name) or NamedSecretRow(name=name)
+            row.cipher = cipher
+            row.masked_hint = mask_api_key(text)
+            session.add(row)
+        self._redactor.register(text)
+        self._log.info(f"密文 {name} 已更新（{mask_api_key(text)}）")
+        return mask_api_key(text)
+
+    def _read_named(self, name: str) -> NamedSecretRow | None:
+        with self._db.session() as session:
+            return session.scalar(select(NamedSecretRow).where(NamedSecretRow.name == name))
 
     # ------------------------------------------------------------------ #
     # 内部实现

@@ -41,6 +41,8 @@ from app.contracts.events import (
     OptionsPayload,
     PathNodePayload,
     PathPayload,
+    SourceItemPayload,
+    SourcesPayload,
     SseEventType,
     VerdictPayload,
     encode_frame,
@@ -148,6 +150,12 @@ class DiagramRequest(BaseModel):
     """要一张图（FR-418）。``focus`` 为空时由模型自行选择最需要画清楚的那处关系。"""
 
     focus: str = Field(default="", max_length=500)
+
+
+class WebSearchRequest(BaseModel):
+    """联网查证（FR-1004）。"""
+
+    query: str = Field(min_length=1, max_length=500)
 
 
 class ReviewStartRequest(BaseModel):
@@ -276,6 +284,8 @@ def delete_subject(subject_id: str, stack: LearningStack = Depends(get_stack)) -
     """删除主题及其全部下级数据（FR-104）。界面负责二次确认。"""
     require_subject(stack, subject_id)
     stack.subjects.delete(subject_id)
+    # 数据库行已随级联删除清掉；磁盘上的资料原文件由这里收尾
+    stack.documents.purge(subject_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -1024,6 +1034,43 @@ def teach_diagram(
         lambda on_delta: stack.teaching.diagram(subject_id, payload.focus, on_delta=on_delta)
     )
     return sse_response(stream)
+
+
+def _web_frames(turn: Any) -> list[str]:
+    """联网查证（FR-1004）的收尾事件：来源列表。同样不推 ``node_state``。"""
+    sources = getattr(turn, "sources", ()) or ()
+    if not sources:
+        return []
+    return [
+        encode_frame(
+            SseEventType.SOURCES,
+            SourcesPayload(
+                items=[
+                    SourceItemPayload(
+                        title=item.title,
+                        url=item.url,
+                        snippet=item.snippet,
+                        site_name=item.site_name,
+                    )
+                    for item in sources
+                ]
+            ),
+        )
+    ]
+
+
+@router.post("/{subject_id}/teach/web")
+def teach_web(
+    subject_id: str,
+    payload: WebSearchRequest,
+    stack: LearningStack = Depends(get_stack),
+) -> Any:
+    """联网查证（FR-1004）：先搜索网页，再基于结果作答。属岔路，不改教学状态。"""
+    require_subject(stack, subject_id)
+    stream = TurnStream(
+        lambda on_delta: stack.teaching.web_search(subject_id, payload.query, on_delta=on_delta)
+    )
+    return sse_response(stream, postprocess=_web_frames)
 
 
 @router.post("/{subject_id}/teach/regenerate")

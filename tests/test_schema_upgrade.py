@@ -304,6 +304,43 @@ def test_v8_provider_column_is_added_and_keeps_existing_behaviour(tmp_path: Path
         db.dispose()
 
 
+V9_SETTINGS_COLUMNS = (
+    "document_parser",
+    "document_parse_purpose",
+    "web_search_provider",
+    "web_search_base_url",
+)
+
+
+def test_v9_columns_and_tables_are_added_with_safe_defaults(tmp_path: Path) -> None:
+    """v9：资料解析与网页搜索的列补到老库上，新表随 ``create_all`` 建好。
+
+    默认值必须是"本地优先 + 网页搜索关闭"：升级不能凭空让老用户开始联网或花接口的钱。
+    """
+    db = Database.from_path(tmp_path / "old.db")
+    try:
+        db.init()
+        with db.engine.begin() as connection:
+            for column in V9_SETTINGS_COLUMNS:
+                connection.execute(text(f"ALTER TABLE app_settings DROP COLUMN {column}"))
+            connection.execute(text("DROP TABLE subject_document"))
+            connection.execute(text("DROP TABLE named_secret"))
+
+        assert db.init() == SCHEMA_VERSION
+        assert set(V9_SETTINGS_COLUMNS) <= column_names(db, "app_settings")
+        assert "id" in column_names(db, "subject_document")
+        assert "name" in column_names(db, "named_secret")
+
+        service = SettingsService(db, {"WELEARN_DATA_DIR": str(tmp_path)})
+        settings = service.load()
+        assert settings.document_parser == "auto"
+        assert settings.document_parse_purpose == "text_recognition"
+        assert settings.web_search_provider == "off"
+        assert settings.web_search_base_url == ""
+    finally:
+        db.dispose()
+
+
 def test_init_is_idempotent(tmp_path: Path) -> None:
     """每次启动都会跑升级流程，重复执行必须无害。"""
     db = Database.from_path(tmp_path / "fresh.db")
@@ -340,10 +377,12 @@ def test_fresh_database_has_all_domain_tables(tmp_path: Path) -> None:
         "knowledge_point",
         "learning_path",
         "message",
+        "named_secret",
         "schema_version",
         "session_state",
         "study_note",
         "subject",
+        "subject_document",
         "usage_record",
         "weak_point",
     }

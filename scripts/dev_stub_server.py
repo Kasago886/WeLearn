@@ -118,6 +118,12 @@ REFERENCE = """**这是参考答案：**
 
 SUMMARY = "已掌握：能写式子并解释每一项的含义。注意：把「先验从哪来」讲清楚才算真正读懂。"
 
+DOC_EXTRACT_TEXT = """## 资料要点（桩服务整理）
+
+- 这份资料来自用户上传的文件，由接口解析后整理成笔记。
+- 支撑向量机通过最大间隔超平面做分类。
+- 核技巧把低维不可分的数据映射到高维。"""
+
 DIAGRAM = """这张图说的是**一次教学回合里消息怎么走**：
 
 ```mermaid
@@ -172,6 +178,7 @@ HEADINGS: tuple[tuple[str, str], ...] = (
     ("未通过反馈", "reteach"),
     ("给出参考答案", "reference"),
     ("节点小结", "summary"),
+    ("资料整理", "doc_extract"),
     ("教学（画图）", "diagram"),
     ("教学（讲解）", "explain"),
 )
@@ -192,6 +199,17 @@ class StubClient:
 
     def update_policy(self, *, max_retries: int | None = None, timeout_seconds: int | None = None) -> None:
         return None
+
+    async def upload_file(
+        self, *, filename: str, data: bytes, purpose: str, timeout_seconds: int | None = None
+    ) -> Any:
+        """文件上传桩（FR-1002）：直接给一个可用的 file_id。"""
+        from app.infra.llm.protocol import RemoteFile
+
+        del timeout_seconds
+        return RemoteFile(
+            id=f"file-api-stub-{len(data)}", filename=filename, purpose=purpose, bytes=len(data)
+        )
 
     # ------------------------------------------------------------------ #
 
@@ -297,6 +315,7 @@ class StubClient:
             "path": _path_json(),
             "judge": _verdict(answer),
             "compress": COMPRESSED,
+            "doc_extract": DOC_EXTRACT_TEXT,
         }.get(route)
         if content is None:
             content = TOPICS_JSON

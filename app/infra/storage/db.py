@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.infra.storage.models import Base, SchemaVersionRow, utcnow
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 """当前表结构版本。
 
 - v1：设置、密钥、会话记忆、用量（P0/P1）。
@@ -50,6 +50,13 @@ SCHEMA_VERSION = 8
 - v8（P6）：
   - ``app_settings.provider``：接口类型（``deepseek`` / ``openai``），决定下发哪些参数与
     怎么解析响应。**留空即走默认（DeepSeek）**，因此老库不需要回填——它的行为与升级前一致。
+- v9（P7）：
+  - ``app_settings.document_parser`` / ``document_parse_purpose``：上传资料的解析方式
+    （本地优先 / 只用本地 / 只用接口解析）与接口解析的精度（FR-1001）；
+  - ``app_settings.web_search_provider`` / ``web_search_base_url``：网页搜索的
+    来源（关闭 / DeepSeek / 自定义兼容端点，FR-1004）；
+  - 新表 ``subject_document``（主题资料，FR-1001~FR-1003）与 ``named_secret``
+    （具名密文，存第三方搜索服务的 Key，FR-1005）。
 
 升级策略有两条，都是幂等的，因此对"全新库"与"已有库"都安全：
 
@@ -91,6 +98,11 @@ _COLUMN_UPGRADES: tuple[tuple[str, str, str], ...] = (
     # v8（P6）：接口类型留空即按默认（DeepSeek）处理——
     # 老库升级后行为与升级前完全一致，用户想换接口再去设置页切
     ("app_settings", "provider", "VARCHAR(16)"),
+    # v9（P7）：资料解析与网页搜索；同样留空即走默认（本地优先 / 关闭搜索）
+    ("app_settings", "document_parser", "VARCHAR(16)"),
+    ("app_settings", "document_parse_purpose", "VARCHAR(32)"),
+    ("app_settings", "web_search_provider", "VARCHAR(16)"),
+    ("app_settings", "web_search_base_url", "VARCHAR(300)"),
 )
 
 

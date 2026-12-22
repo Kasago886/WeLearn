@@ -21,9 +21,11 @@ from app.contracts.events import (
 from app.infra.llm.errors import LlmError
 from app.infra.llm.protocol import StreamEvent
 from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
+from app.services.learning.documents import DocumentError
 from app.services.learning.planning import PlanningError
 from app.services.learning.state import AnswerNotAllowedError
 from app.services.learning.teaching import TeachingError
+from app.services.learning.web_search import WebSearchError
 
 DeltaCallback = Callable[[StreamEvent], None]
 Turn = Any
@@ -172,6 +174,20 @@ class TurnStream:
             return encode_frame(
                 SseEventType.ERROR,
                 ErrorPayload(category="workflow", message=message, retryable=False),
+            )
+
+        if isinstance(exc, DocumentError):
+            _log.warning(f"资料错误: {exc}")
+            return encode_frame(
+                SseEventType.ERROR,
+                ErrorPayload(category="documents", message=str(exc), retryable=False),
+            )
+
+        if isinstance(exc, WebSearchError):
+            _log.warning(f"网页搜索错误: {exc}")
+            return encode_frame(
+                SseEventType.ERROR,
+                ErrorPayload(category="web_search", message=str(exc), retryable=False),
             )
 
         _log.error(f"未预期的流式错误: {type(exc).__name__}: {exc}")

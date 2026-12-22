@@ -321,3 +321,30 @@ class StudyNote:
     content: str
     source: str
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class SubjectDocument:
+    """主题资料（FR-1001~FR-1003）：上传的文件或收录的网页。"""
+
+    id: str
+    subject_id: str
+    source: str
+    filename: str
+    mime: str
+    size_bytes: int
+    stored_name: str
+    parser: str
+    status: str
+    file_id: str | None
+    purpose: str | None
+    url: str | None
+    content: str
+    char_count: int
+    error: str | None
+    created_at: datetime
+
+    @property
+    def usable(self) -> bool:
+        """正文可用：只有解析成功的资料才会被拼进提示词。"""
+        return self.status == "parsed" and bool(self.content.strip())

@@ -17,6 +17,7 @@ from app.services.learning.entities import (
     SessionSnapshot,
     StudyNote,
     Subject,
+    SubjectDocument,
     SubjectSummary,
     WeakPoint,
 )
@@ -172,4 +173,26 @@ def note_payload(note: StudyNote) -> dict[str, Any]:
         "content": note.content,
         "source": note.source,
         "updated_at": iso(note.updated_at),
+    }
+
+
+def document_payload(document: SubjectDocument, *, preview_chars: int = 200) -> dict[str, Any]:
+    """主题资料（FR-1001~FR-1003）。正文只回开头一段预览，完整内容不往界面上搬。"""
+    return {
+        "id": document.id,
+        "subject_id": document.subject_id,
+        "source": document.source,
+        "filename": document.filename,
+        "mime": document.mime,
+        "size_bytes": document.size_bytes,
+        "parser": document.parser,
+        "status": document.status,
+        "usable": document.usable,
+        "file_id": document.file_id,
+        "purpose": document.purpose,
+        "url": document.url,
+        "char_count": document.char_count,
+        "preview": document.content[:preview_chars],
+        "error": document.error,
+        "created_at": iso(document.created_at),
     }

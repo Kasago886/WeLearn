@@ -110,6 +110,13 @@ class AppSettings(BaseModel):
     access_token_hash: str = ""
     # 工具调用（FR-714）。默认关闭：开启后历史思维链必须回传（FR-719），上下文会明显变贵
     tools_enabled: bool = False
+    # 资料解析方式（FR-1001）：auto = 本地优先、失败再走接口；local = 只用本地；deepseek = 只用接口
+    document_parser: Literal["auto", "local", "deepseek"] = "auto"
+    # 接口解析的精度（FR-1002）：text_recognition 只取文字；rich_layout_recognition 把图也交给模型
+    document_parse_purpose: Literal["text_recognition", "rich_layout_recognition"] = "text_recognition"
+    # 网页搜索来源（FR-1004）：off = 关闭；deepseek = 官方搜索接口；custom = 兼容同一形状的第三方端点
+    web_search_provider: Literal["off", "deepseek", "custom"] = "off"
+    web_search_base_url: str = ""
 
     def paths_inverted(self) -> bool:
         """路径节点数区间是否颠倒。"""
@@ -286,6 +293,10 @@ class SettingsService:
             row.access_token_hash = to_store.access_token_hash
             row.tools_enabled = to_store.tools_enabled
             row.provider = to_store.provider.value
+            row.document_parser = to_store.document_parser
+            row.document_parse_purpose = to_store.document_parse_purpose
+            row.web_search_provider = to_store.web_search_provider
+            row.web_search_base_url = to_store.web_search_base_url
             session.add(row)
 
         self._log.info("设置已保存")
@@ -333,6 +344,10 @@ class SettingsService:
                 "access_token_hash": row.access_token_hash,
                 "tools_enabled": row.tools_enabled,
                 "provider": row.provider,
+                "document_parser": row.document_parser,
+                "document_parse_purpose": row.document_parse_purpose,
+                "web_search_provider": row.web_search_provider,
+                "web_search_base_url": row.web_search_base_url,
             }
 
     def _apply_env(self, settings: AppSettings) -> tuple[AppSettings, list[str]]:

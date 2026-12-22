@@ -48,6 +48,9 @@ class SseEventType(StrEnum):
     HINT = "hint"
     """给出了一级提示（v1.2 新增）。前端据此展示"这是第几级提示"。"""
 
+    SOURCES = "sources"
+    """联网查证用到的网页来源（FR-1004）。每轮最多一次，随回答一起下发。"""
+
     ERROR = "error"
     """可操作的错误（已分类，不含敏感信息）。"""
 
@@ -183,6 +186,21 @@ class HintPayload(BaseModel):
     """级别名称：``方向性提示`` / ``关键要素提示`` / ``近似答案``。"""
     question: str = ""
     """提示后重新提出的问题（与提示前是同一道题）。"""
+
+
+class SourceItemPayload(BaseModel):
+    """联网查证引用的一条网页。"""
+
+    title: str
+    url: str
+    snippet: str = ""
+    site_name: str = ""
+
+
+class SourcesPayload(BaseModel):
+    """网页来源列表（FR-1004）。与回答正文里的 ``[n]`` 标记按顺序对应。"""
+
+    items: list[SourceItemPayload] = Field(default_factory=list)
 
 
 class SseFrame(BaseModel):

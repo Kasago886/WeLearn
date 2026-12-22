@@ -10,7 +10,7 @@ from typing import Any
 
 from app.contracts.schemas import LlmPurpose
 from app.infra.llm.errors import LlmError
-from app.infra.llm.protocol import BlockingResult, StreamEvent, TokenUsage
+from app.infra.llm.protocol import BlockingResult, RemoteFile, StreamEvent, TokenUsage
 
 
 @dataclass
@@ -68,6 +68,9 @@ class FakeLlmClient:
         self.blocking_calls = 0
         self.max_retries = 2
         self.timeout_seconds = 60
+        # 文件上传（FR-1002）：记下每次调用，脚本为空时返回一个固定 file_id
+        self.uploaded: list[dict[str, Any]] = []
+        self.upload_script: list[RemoteFile | Exception] = []
 
     # ------------------------------------------------------------------ #
     # 与真实客户端一致的接口（应用启动/关闭与保存设置时会用到）
@@ -93,6 +96,35 @@ class FakeLlmClient:
         if self.fallback is not None:
             return self.fallback
         raise AssertionError(f"脚本响应不足：第 {index + 1} 次调用没有可用的响应")
+
+    async def upload_file(
+        self,
+        *,
+        filename: str,
+        data: bytes,
+        purpose: str,
+        timeout_seconds: int | None = None,
+    ) -> RemoteFile:
+        """文件上传桩（FR-1002）。脚本里放异常就抛出，否则返回脚本项或固定的 file_id。"""
+        self.uploaded.append(
+            {
+                "filename": filename,
+                "bytes": len(data),
+                "purpose": purpose,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        if self.upload_script:
+            item = self.upload_script.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+        return RemoteFile(
+            id=f"file-api-test-{len(self.uploaded)}",
+            filename=filename,
+            purpose=purpose,
+            bytes=len(data),
+        )
 
     async def stream_chat(
         self,

@@ -29,9 +29,11 @@ from app.contracts.schemas import LlmPurpose
 from app.infra.llm.errors import LlmError
 from app.infra.llm.protocol import (
     CHAT_COMPLETIONS_PATH,
+    FILES_PATH,
     MODELS_PATH,
     BlockingResult,
     ModelInfo,
+    RemoteFile,
     SamplingOptions,
     StreamEvent,
     ToolCallAccumulator,
@@ -40,6 +42,7 @@ from app.infra.llm.protocol import (
     extract_delta,
     extract_usage,
     parse_blocking_response,
+    parse_file_response,
     parse_models_response,
 )
 from app.infra.llm.providers import ProviderProfile, profile_for
@@ -50,6 +53,8 @@ from app.infra.redaction import Redactor
 DEFAULT_BACKOFF_SECONDS = 0.5
 CONNECT_TIMEOUT_SECONDS = 10.0
 DEFAULT_TEST_TIMEOUT_SECONDS = 30
+UPLOAD_TIMEOUT_SECONDS = 300
+"""文件上传的默认超时：上传 120 秒 + 解析 120 秒，再留一点余量（FR-1002）。"""
 # 审计正文的长度上限（FR-715）：审计是为了排障，不是做归档，超长正文会把日志通道撑爆
 AUDIT_TEXT_LIMIT = 4000
 
@@ -66,12 +71,13 @@ _ALT_MAX_TOKENS_FIELD = "max_completion_tokens"
 
 
 @lru_cache(maxsize=1)
-def _shared_ssl_context() -> ssl.SSLContext:
+def shared_ssl_context() -> ssl.SSLContext:
     """复用同一个默认 SSL 上下文。
 
     ``httpx.AsyncClient()`` 默认会在**每次构造时**重新解析 CA 证书包
     （本机实测 0.33s，占装配耗时九成以上），而证书包在一个进程的生命周期内不会变，
-    没有理由每个客户端付一次。
+    没有理由每个客户端付一次。所有需要新建 httpx 客户端的设施（模型客户端、网页搜索）
+    都应传这个上下文。
 
     取值方式直接复用 httpx 的公开工厂，不抄它的内部逻辑——httpx 改行为时这里跟着变。
     """
@@ -155,7 +161,7 @@ class LlmClient:
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
             follow_redirects=True,
-            verify=_shared_ssl_context(),
+            verify=shared_ssl_context(),
         )
 
     # ------------------------------------------------------------------ #
@@ -499,6 +505,50 @@ class LlmClient:
     # ------------------------------------------------------------------ #
     # 辅助接口
     # ------------------------------------------------------------------ #
+
+    async def upload_file(
+        self,
+        *,
+        filename: str,
+        data: bytes,
+        purpose: str,
+        timeout_seconds: int | None = None,
+    ) -> RemoteFile:
+        """上传文件到 Files API（FR-1002）。
+
+        两条官方要求在这里落实：
+
+        1. ``purpose`` 表单字段必须写在 ``file`` 之前（顺序错了返回 400）；
+        2. 文档解析在上传过程中完成，超时要把"上传 + 解析"都算进去（解析上限 120 秒），
+           因此这里的默认超时取 5 分钟，而不是聊天接口的 60 秒。
+        """
+        url = build_endpoint(self._base_url_getter(), FILES_PATH)
+        api_key = (self._api_key_getter() or "").strip()
+        if not api_key:
+            raise LlmError.config("尚未配置 API Key，无法上传文件。")
+
+        files: list[Any] = [
+            ("purpose", (None, purpose)),
+            ("file", (filename, data, "application/octet-stream")),
+        ]
+        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+        timeout = self._timeout(timeout_seconds or UPLOAD_TIMEOUT_SECONDS)
+        try:
+            response = await self._client.post(url, headers=headers, files=files, timeout=timeout)
+        except httpx.TimeoutException as exc:
+            raise LlmError.timeout(f"{type(exc).__name__}: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise LlmError.network(f"{type(exc).__name__}: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise self._error_from_response(response.status_code, response.content)
+        try:
+            body = response.json()
+        except json.JSONDecodeError as exc:
+            raise LlmError.protocol("文件上传响应不是合法 JSON。", detail=str(exc)) from exc
+        if not isinstance(body, Mapping):
+            raise LlmError.protocol("文件上传响应结构不符合预期。")
+        return parse_file_response(body, fallback_filename=filename, fallback_purpose=purpose)
 
     async def list_models(self, *, timeout_seconds: int | None = None) -> list[ModelInfo]:
         """获取可用模型与元数据（FR-702），避免模型名写死失效。

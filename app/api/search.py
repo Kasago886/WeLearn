@@ -1,13 +1,14 @@
-"""全局检索接口（T4.4，FR-803）。
+"""全局检索接口（T4.4，FR-803）与网页搜索（FR-1004）。
 
 ``q`` 未填写或只有空白时返回空结果：前端是边输入边请求，空串属于正常输入而不是错误。
 """
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 
-from app.api.deps import get_context
+from app.api.deps import get_context, get_stack
 from app.api.serializers import iso
 from app.main_context import AppContext
 from app.services.learning.search import (
@@ -17,6 +18,8 @@ from app.services.learning.search import (
     NoteHit,
     search,
 )
+from app.services.learning.stack import LearningStack
+from app.services.learning.web_search import WebResult, WebSearchError
 
 router = APIRouter(prefix="/api", tags=["search"])
 
@@ -71,4 +74,39 @@ def search_everything(
         "notes": [_note_payload(hit) for hit in results.notes],
         "answers": [_answer_payload(hit) for hit in results.answers],
         "messages": [_message_payload(hit) for hit in results.messages],
+    }
+
+
+class WebSearchRequest(BaseModel):
+    """网页搜索（FR-1004）。"""
+
+    query: str = Field(min_length=1, max_length=500)
+    count: int = Field(default=5, ge=1, le=10)
+
+
+def _web_result_payload(item: WebResult) -> dict[str, Any]:
+    return {
+        "title": item.title,
+        "url": item.url,
+        "snippet": item.snippet,
+        "summary": item.summary,
+        "site_name": item.site_name,
+        "published_at": item.published_at,
+    }
+
+
+@router.post("/search/web")
+async def search_web(
+    payload: WebSearchRequest,
+    stack: LearningStack = Depends(get_stack),
+) -> dict[str, Any]:
+    """网页搜索（FR-1004）：按设置里的来源调用，返回归一后的结果列表。"""
+    try:
+        results = await stack.web_search.search(payload.query, count=payload.count)
+    except WebSearchError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return {
+        "provider": stack.web_search.provider(),
+        "query": payload.query,
+        "items": [_web_result_payload(item) for item in results],
     }

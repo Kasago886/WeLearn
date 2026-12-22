@@ -38,7 +38,7 @@ decide()   ← 用户三选一
    而且该标记落库，因此刷新/重启后用户仍会看到三个选项（不会被重新讲一遍）。
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -64,9 +64,11 @@ from app.prompts import (
     TUTOR_OFF_TOPIC,
     TUTOR_REFERENCE,
     TUTOR_SUMMARY,
+    TUTOR_WEB,
     render,
 )
 from app.services.learning.assessment import AssessmentService
+from app.services.learning.documents import DocumentService
 from app.services.learning.entities import (
     ANSWER_SOURCE_REVIEW,
     FRESH_NODE_STATES,
@@ -82,9 +84,10 @@ from app.services.learning.planning import PlanningService
 from app.services.learning.repository import DomainRepositories
 from app.services.learning.session import ConversationSession, ConversationSessionFactory
 from app.services.learning.state import AnswerNotAllowedError, SessionStateService
+from app.services.learning.web_search import DEFAULT_COUNT, WebResult, WebSearchError, WebSearchService
 from app.services.llm.agent import DeltaCallback
 from app.services.llm.judge import JudgeInput
-from app.services.llm.memory import KIND_DIAGRAM, KIND_OFF_TOPIC, ensure_leading_system, user_message
+from app.services.llm.memory import KIND_DIAGRAM, KIND_OFF_TOPIC, KIND_WEB, ensure_leading_system, user_message
 from app.services.llm.result import RoundResult
 from app.services.llm.structured import StructuredOutputError
 from app.services.llm.tools import build_teaching_tools
@@ -170,6 +173,20 @@ def _diagram_request_text(focus: str) -> str:
     return f"把这个画成图吧：{focus}"
 
 
+def _web_results_text(results: Sequence[WebResult]) -> str:
+    """把搜索结果排成带编号的文本：编号就是模型回答里的 ``[n]`` 引用标记。"""
+    blocks: list[str] = []
+    for index, item in enumerate(results, start=1):
+        body = item.summary or item.snippet or item.content
+        lines = [f"[{index}] {item.title}", f"链接：{item.url}"]
+        if item.site_name:
+            lines.append(f"站点：{item.site_name}")
+        if body:
+            lines.append(f"摘要：{body[:800]}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 class TeachingError(RuntimeError):
     """教学流程错误（消息面向用户）。"""
 
@@ -194,6 +211,8 @@ class TeachingTurn:
     """本轮给出的提示级别（0 表示本轮不是提示）。"""
     pending_question: str = ""
     """提示/穿插提问后重新提醒的检查点问题（用于 ``hint`` 事件）。"""
+    sources: tuple[WebResult, ...] = ()
+    """联网查证（FR-1004）用到的网页来源，供 SSE ``sources`` 事件下发。"""
     result: RoundResult | None = None
     error_message: str = ""
     error_category: str | None = None
@@ -239,6 +258,9 @@ class TeachingService:
         planning: PlanningService,
         assessments: AssessmentService,
         settings_provider: Callable[[], AppSettings],
+        *,
+        documents: DocumentService | None = None,
+        web_search: WebSearchService | None = None,
     ) -> None:
         self._repos = repos
         self._state = state
@@ -246,6 +268,8 @@ class TeachingService:
         self._planning = planning
         self._assessments = assessments
         self._settings = settings_provider
+        self._documents = documents
+        self._web_search = web_search
         self._log = get_logger(CHANNEL_APP)
 
     # ------------------------------------------------------------------ #
@@ -971,6 +995,7 @@ class TeachingService:
             objective=node.objective,
             question=snapshot.pending_question or "（当前没有待回答的检查点问题）",
             off_topic_question=text,
+            materials=self._materials(subject_id),
         )
         self._set_prompt(session, prompt)
         result = await session.executor.stream("", on_delta=on_delta, purpose=LlmPurpose.TEACH)
@@ -1071,6 +1096,98 @@ class TeachingService:
             phase="diagram",
             attempts=snapshot.node_attempts,
             result=result,
+            **self._counter(path, node),
+        )
+
+    # ------------------------------------------------------------------ #
+    # 联网查证（FR-1004）
+    # ------------------------------------------------------------------ #
+
+    async def web_search(
+        self,
+        subject_id: str,
+        query: str,
+        *,
+        on_delta: DeltaCallback | None = None,
+    ) -> TeachingTurn:
+        """先搜索网页，再基于结果回答。
+
+        与穿插提问、要图同属岔路：不写 ``answer_record``、不动尝试次数与待答检查点，
+        也不写 ``last_action``。回答依据的是网页而不是教学材料，消息标为 :data:`KIND_WEB`。
+
+        搜索服务不可用或没有结果都作为回合错误返回，而不是抛到 SSE 的未预期分支：
+        前者是配置问题（要告诉用户去哪儿开），后者是正常的搜索结局。
+        """
+        text = (query or "").strip()
+        if not text:
+            return TeachingTurn(error_message="请先输入想查证的问题。", error_category="validation")
+
+        self._require_teaching_state(subject_id)
+        path = self._require_path(subject_id)
+        snapshot = self._state.snapshot(subject_id)
+        node = self._require_node(snapshot.current_node_id)
+        subject = self._require_subject(subject_id)
+        if self._web_search is None:
+            raise TeachingError("当前没有可用的网页搜索服务。")
+
+        try:
+            results = await self._web_search.search(text, count=DEFAULT_COUNT)
+        except WebSearchError as exc:
+            return TeachingTurn(
+                error_message=str(exc),
+                error_category="web_search",
+                node=node,
+                phase="web",
+                attempts=snapshot.node_attempts,
+                **self._counter(path, node),
+            )
+        if not results:
+            return TeachingTurn(
+                error_message="没有搜到相关结果，换个说法或更具体的关键词再试。",
+                error_category="web_search",
+                node=node,
+                phase="web",
+                attempts=snapshot.node_attempts,
+                **self._counter(path, node),
+            )
+
+        session = self._open_session(subject_id)
+        session.memory.add_round().add(user_message(text), kind=KIND_WEB)
+        prompt = render(
+            TUTOR_WEB,
+            concept=subject.title,
+            node_title=node.title,
+            objective=node.objective,
+            query=text,
+            search_results=_web_results_text(results),
+        )
+        self._set_prompt(session, prompt)
+        result = await session.executor.stream("", on_delta=on_delta, purpose=LlmPurpose.TEACH)
+        if result.ok:
+            for envelope in session.memory.rounds[-1].messages:
+                envelope.kind = KIND_WEB
+        session.persist()
+
+        if not result.ok:
+            return TeachingTurn(
+                result=result,
+                error_message=result.message,
+                error_category=result.error_category,
+                retryable=result.retryable,
+                node=node,
+                phase="web",
+                attempts=snapshot.node_attempts,
+                sources=tuple(results),
+                **self._counter(path, node),
+            )
+
+        return TeachingTurn(
+            text=result.content,
+            node=node,
+            phase="web",
+            attempts=snapshot.node_attempts,
+            result=result,
+            sources=tuple(results),
             **self._counter(path, node),
         )
 
@@ -1363,6 +1480,7 @@ class TeachingService:
             concept=subject.title,
             node_index=index + 1,
             node_total=len(ordered),
+            materials=self._materials(subject_id),
         )
         session.memory.add_round().add(user_message(_explain_instruction(index + 1, len(ordered))))
         self._set_prompt(session, prompt)
@@ -1576,6 +1694,12 @@ class TeachingService:
         if subject is None:
             raise KeyError(f"主题不存在: {subject_id}")
         return subject
+
+    def _materials(self, subject_id: str) -> str:
+        """学习者上传的资料正文（FR-1003）；没有资料时给一句说明而不是空白。"""
+        if self._documents is None:
+            return "（没有上传资料）"
+        return self._documents.materials_text(subject_id) or "（没有上传资料）"
 
     def _require_node(self, node_id: str | None) -> KnowledgePoint:
         if not node_id:

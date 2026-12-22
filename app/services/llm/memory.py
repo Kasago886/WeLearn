@@ -333,6 +333,9 @@ KIND_DIAGRAM = "diagram"
 把"学习者问了一句"与"学习者要了一张图"分开，排查教学节奏时两者的含义完全不同。
 """
 
+KIND_WEB = "web_search"
+"""联网查证（FR-1004）的用途标记：回答依据的是网页，不是教学材料，与主线分开记。"""
+
 
 def visible_messages(memory: Memory, *, limit: int | None = None) -> list[dict[str, str]]:
     """取出可以直接展示给用户的对话（FR-410 的刷新恢复）。

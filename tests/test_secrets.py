@@ -2,10 +2,11 @@
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import select
 
 from app.infra.redaction import Redactor
-from app.infra.secrets import ENV_API_KEY, ENV_SECRET_KEY, SecretKeyError, SecretStore
-from app.infra.storage.models import ApiKeySecretRow
+from app.infra.secrets import ENV_API_KEY, ENV_SECRET_KEY, WEB_SEARCH_SECRET, SecretKeyError, SecretStore
+from app.infra.storage.models import ApiKeySecretRow, NamedSecretRow
 from app.main_context import AppContext
 
 KEY = "sk-abcdef1234567890"
@@ -117,3 +118,24 @@ def test_key_rotation_makes_old_cipher_unreadable(context: AppContext) -> None:
     assert rotated.has_api_key() is False
     # 密文仍留在库里（未被静默清除），但已不可解读
     assert rotated.source() == "db"
+
+
+def test_named_secret_round_trip_masking_and_clearing(context: AppContext) -> None:
+    """具名密文（FR-1005）：第三方搜索服务的 Key 同样只存密文、可清除、进脱敏名单。"""
+    store, redactor = make_store(context)
+    secret = "sk-search-1234567890"
+
+    masked = store.set_named_secret(WEB_SEARCH_SECRET, secret)
+    assert masked and secret not in masked
+    assert store.has_named_secret(WEB_SEARCH_SECRET) is True
+    assert store.get_named_secret(WEB_SEARCH_SECRET) == secret
+    assert secret not in redactor.redact(f"key={secret}")
+
+    with context.db.session() as session:
+        rows = list(session.scalars(select(NamedSecretRow)))
+    assert len(rows) == 1
+    assert secret not in rows[0].cipher
+
+    store.set_named_secret(WEB_SEARCH_SECRET, "")
+    assert store.has_named_secret(WEB_SEARCH_SECRET) is False
+    assert store.named_secret_hint(WEB_SEARCH_SECRET) is None

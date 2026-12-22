@@ -34,6 +34,7 @@ from app.infra.storage.models import (
     LearningPathRow,
     SessionStateRow,
     StudyNoteRow,
+    SubjectDocumentRow,
     SubjectRow,
     UsageRecordRow,
     WeakPointRow,
@@ -51,6 +52,7 @@ from app.services.learning.entities import (
     SessionSnapshot,
     StudyNote,
     Subject,
+    SubjectDocument,
     SubjectProgress,
     SubjectSummary,
     WeakPoint,
@@ -221,6 +223,27 @@ def _to_answer(row: AnswerRecordRow) -> AnswerRecord:
     )
 
 
+def _to_document(row: SubjectDocumentRow) -> SubjectDocument:
+    return SubjectDocument(
+        id=row.id,
+        subject_id=row.subject_id,
+        source=row.source,
+        filename=row.filename,
+        mime=row.mime,
+        size_bytes=row.size_bytes,
+        stored_name=row.stored_name,
+        parser=row.parser,
+        status=row.status,
+        file_id=row.file_id,
+        purpose=row.purpose,
+        url=row.url,
+        content=row.content or "",
+        char_count=row.char_count,
+        error=row.error,
+        created_at=row.created_at,
+    )
+
+
 class SubjectRepository:
     """主题的读写（FR-101~FR-106）。"""
 
@@ -357,6 +380,7 @@ class SubjectRepository:
             session.execute(delete(AnswerRecordRow).where(AnswerRecordRow.subject_id == subject_id))
             session.execute(delete(WeakPointRow).where(WeakPointRow.subject_id == subject_id))
             session.execute(delete(StudyNoteRow).where(StudyNoteRow.subject_id == subject_id))
+            session.execute(delete(SubjectDocumentRow).where(SubjectDocumentRow.subject_id == subject_id))
             session.execute(delete(UsageRecordRow).where(UsageRecordRow.subject_id == subject_id))
             session.execute(delete(SubjectRow).where(SubjectRow.id == subject_id))
             return True
@@ -1253,6 +1277,77 @@ class NoteRepository:
             ]
 
 
+class DocumentRepository:
+    """主题资料（FR-1001~FR-1003）。"""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        *,
+        document_id: str,
+        subject_id: str,
+        source: str,
+        filename: str,
+        mime: str,
+        size_bytes: int,
+        stored_name: str,
+        parser: str,
+        status: str,
+        file_id: str | None,
+        purpose: str | None,
+        url: str | None,
+        content: str,
+        error: str | None,
+    ) -> SubjectDocument:
+        with self._db.session() as session:
+            row = SubjectDocumentRow(
+                id=document_id,
+                subject_id=subject_id,
+                source=source,
+                filename=filename,
+                mime=mime,
+                size_bytes=size_bytes,
+                stored_name=stored_name,
+                parser=parser,
+                status=status,
+                file_id=file_id,
+                purpose=purpose,
+                url=url,
+                content=content,
+                char_count=len(content),
+                error=error,
+            )
+            session.add(row)
+            session.flush()
+            return _to_document(row)
+
+    def get(self, document_id: str) -> SubjectDocument | None:
+        with self._db.session() as session:
+            row = session.get(SubjectDocumentRow, document_id)
+            return _to_document(row) if row is not None else None
+
+    def list_for_subject(self, subject_id: str) -> list[SubjectDocument]:
+        with self._db.session() as session:
+            rows = session.scalars(
+                select(SubjectDocumentRow)
+                .where(SubjectDocumentRow.subject_id == subject_id)
+                .order_by(SubjectDocumentRow.created_at.asc())
+            )
+            return [_to_document(row) for row in rows]
+
+    def delete(self, subject_id: str, document_id: str) -> SubjectDocument | None:
+        """删一条资料；返回被删的那条（供服务层清理磁盘上的原文件）。"""
+        with self._db.session() as session:
+            row = session.get(SubjectDocumentRow, document_id)
+            if row is None or row.subject_id != subject_id:
+                return None
+            document = _to_document(row)
+            session.delete(row)
+            return document
+
+
 class DomainRepositories:
     """把领域仓储聚合在一起，便于注入与测试替身。"""
 
@@ -1264,3 +1359,4 @@ class DomainRepositories:
         self.answers = AnswerRepository(db)
         self.weak_points = WeakPointRepository(db)
         self.notes = NoteRepository(db)
+        self.documents = DocumentRepository(db)

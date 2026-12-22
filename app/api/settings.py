@@ -3,7 +3,7 @@
 安全约定（FR-708）：响应里**只出现掩码**，明文与密文都不返回；日志同理。
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -12,6 +12,7 @@ from app.api.deps import get_context, get_stack
 from app.contracts.schemas import LlmPurpose
 from app.infra.access import hash_token
 from app.infra.llm.providers import DEFAULT_PROVIDER, ProviderKind, profile_for, provider_options
+from app.infra.secrets import WEB_SEARCH_SECRET
 from app.infra.settings import AppSettings, PurposeOverride, purpose_overrides_payload
 from app.main_context import AppContext
 from app.services.learning.stack import LearningStack
@@ -55,6 +56,11 @@ class SettingsRequest(BaseModel):
     log_max_mb: int = Field(default=5, ge=1, le=100)
     log_retention_days: int = Field(default=14, ge=1, le=365)
     tools_enabled: bool = False
+    # P7：资料解析方式与网页搜索来源（FR-1001、FR-1004）
+    document_parser: Literal["auto", "local", "deepseek"] = "auto"
+    document_parse_purpose: Literal["text_recognition", "rich_layout_recognition"] = "text_recognition"
+    web_search_provider: Literal["off", "deepseek", "custom"] = "off"
+    web_search_base_url: str = Field(default="", max_length=300)
     # 单价表（FR-706）：逐模型覆盖，留空则使用内置默认价目；单位「元 / 百万 token」
     price_table: dict[str, dict[str, float]] = Field(default_factory=dict)
     # 访问口令（FR-903）：None = 保持现状，"" = 清除，非空 = 设为新口令。
@@ -63,6 +69,12 @@ class SettingsRequest(BaseModel):
 
 
 class ApiKeyRequest(BaseModel):
+    api_key: str = ""
+
+
+class WebSearchKeyRequest(BaseModel):
+    """第三方搜索服务的 Key（FR-1005）：空串表示清除。"""
+
     api_key: str = ""
 
 
@@ -102,6 +114,15 @@ def _settings_payload(settings: AppSettings, ctx: AppContext, policy: ModelPolic
         "log_max_mb": settings.log_max_mb,
         "log_retention_days": settings.log_retention_days,
         "tools_enabled": settings.tools_enabled,
+        "document_parser": settings.document_parser,
+        "document_parse_purpose": settings.document_parse_purpose,
+        "web_search_provider": settings.web_search_provider,
+        "web_search_base_url": settings.web_search_base_url,
+        # 第三方搜索服务的 Key 同样只报"是否已配置"，明文永不回传（FR-1005）
+        "web_search_key": {
+            "configured": ctx.secrets.has_named_secret(WEB_SEARCH_SECRET),
+            "masked": ctx.secrets.named_secret_hint(WEB_SEARCH_SECRET),
+        },
         # 单价表回的是**生效值**（内置默认 + 用户覆盖），否则界面上一片空白，
         # 用户没法判断"这次估算到底按什么价在算"（FR-706）
         "price_table": effective_price_table(settings.price_table),
@@ -171,6 +192,16 @@ def put_api_key(payload: ApiKeyRequest, ctx: AppContext = Depends(get_context)) 
     return {
         "configured": ctx.secrets.has_api_key(),
         "source": ctx.secrets.source(),
+        "masked": masked,
+    }
+
+
+@router.put("/settings/web-search-key")
+def put_web_search_key(payload: WebSearchKeyRequest, ctx: AppContext = Depends(get_context)) -> dict[str, Any]:
+    """保存或清除第三方搜索服务的 Key；只返回掩码（FR-1005）。"""
+    masked = ctx.secrets.set_named_secret(WEB_SEARCH_SECRET, payload.api_key)
+    return {
+        "configured": ctx.secrets.has_named_secret(WEB_SEARCH_SECRET),
         "masked": masked,
     }
 

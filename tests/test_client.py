@@ -554,3 +554,59 @@ async def test_blocking_audit_logs_response_body(
     text = (tmp_path / "llm.log").read_text(encoding="utf-8")
     assert "LLM 响应体" in text
     assert "判定通过" in text
+
+
+# --------------------------------------------------------------------------- #
+# 文件上传（FR-1002）
+# --------------------------------------------------------------------------- #
+
+
+async def test_upload_file_sends_purpose_before_file(make_client: ClientFactory) -> None:
+    """官方硬性要求：multipart 里 ``purpose`` 字段必须写在 ``file`` 之前，否则 400。"""
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={"id": "file-api-1", "filename": "a.pdf", "purpose": "text_recognition", "bytes": 4},
+        )
+
+    client = make_client(handler)
+    remote = await client.upload_file(filename="a.pdf", data=b"%PDF", purpose="text_recognition")
+
+    assert remote.id == "file-api-1"
+    assert remote.purpose == "text_recognition"
+    request = captured[0]
+    assert request.url.path == "/files"
+    assert request.headers["content-type"].startswith("multipart/form-data")
+    assert request.headers["authorization"] == f"Bearer {API_KEY}"
+    body = request.content
+    assert body.index(b'name="purpose"') < body.index(b'name="file"')
+
+
+async def test_upload_file_maps_http_error(make_client: ClientFactory) -> None:
+    client = make_client(lambda _r: httpx.Response(413, json={"error": {"message": "too large"}}))
+
+    with pytest.raises(LlmError) as exc:
+        await client.upload_file(filename="big.pdf", data=b"x", purpose="text_recognition")
+
+    assert exc.value.status_code == 413
+
+
+async def test_upload_file_requires_api_key(make_client: ClientFactory) -> None:
+    client = make_client(lambda _r: httpx.Response(200, json={}), api_key_getter=lambda: None)
+
+    with pytest.raises(LlmError) as exc:
+        await client.upload_file(filename="a.txt", data=b"x", purpose="user_data")
+
+    assert exc.value.category is LlmErrorCategory.CONFIG
+
+
+async def test_upload_file_rejects_response_without_id(make_client: ClientFactory) -> None:
+    client = make_client(lambda _r: httpx.Response(200, json={"object": "file"}))
+
+    with pytest.raises(LlmError) as exc:
+        await client.upload_file(filename="a.txt", data=b"x", purpose="user_data")
+
+    assert exc.value.category is LlmErrorCategory.PROTOCOL

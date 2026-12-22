@@ -12,6 +12,12 @@ dependencies = [
     "sqlalchemy>=2.0",
     "cryptography>=42",
     "python-dotenv>=1.0",
+    # 本地文档解析（FR-1001）：这三类文件本地解析优先，省掉把整份文档交给远端接口的开销
+    "pypdf>=5",
+    "python-docx>=1.1",
+    "openpyxl>=3.1",
+    # 资料上传走 multipart（FR-1001）
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

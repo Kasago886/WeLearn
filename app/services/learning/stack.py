@@ -11,6 +11,7 @@ from app.contracts.schemas import ConversationKind
 from app.infra.settings import AppSettings
 from app.main_context import AppContext
 from app.services.learning.assessment import AssessmentService
+from app.services.learning.documents import DocumentService
 from app.services.learning.planning import PlanningService
 from app.services.learning.repository import DomainRepositories
 from app.services.learning.review import ReviewService
@@ -18,6 +19,7 @@ from app.services.learning.session import ConversationSessionFactory
 from app.services.learning.state import SessionStateService
 from app.services.learning.subjects import SubjectService
 from app.services.learning.teaching import TeachingService
+from app.services.learning.web_search import WebSearchService
 from app.services.llm.memory import visible_messages
 from app.services.llm.policy import ModelPolicy
 from app.services.llm.repository import MemoryRepository
@@ -39,6 +41,8 @@ class LearningStack:
     policy: ModelPolicy
     settings_provider: Callable[[], AppSettings]
     memories: MemoryRepository
+    documents: DocumentService
+    web_search: WebSearchService
 
     def refresh_settings(self, settings: AppSettings) -> None:
         """设置变更后重新装配用途策略（模型与思考档位），无需重启即可生效（FR-703）。"""
@@ -79,8 +83,27 @@ def build_learning_stack(ctx: AppContext) -> LearningStack:
     state = SessionStateService(repos.sessions, repos.subjects)
     subjects = SubjectService(repos)
     assessments = AssessmentService(repos, state, sessions, settings_provider)
-    planning = PlanningService(repos, state, sessions, assessments, settings_provider, policy)
-    teaching = TeachingService(repos, state, sessions, planning, assessments, settings_provider)
+    documents = DocumentService(
+        repos,
+        ctx.paths,
+        settings_provider,
+        ctx.llm,
+        usage=usage,
+    )
+    web_search = WebSearchService(settings_provider, ctx.secrets)
+    planning = PlanningService(
+        repos, state, sessions, assessments, settings_provider, policy, documents=documents
+    )
+    teaching = TeachingService(
+        repos,
+        state,
+        sessions,
+        planning,
+        assessments,
+        settings_provider,
+        documents=documents,
+        web_search=web_search,
+    )
     reviews = ReviewService(repos, state, sessions, planning)
 
     return LearningStack(
@@ -95,4 +118,6 @@ def build_learning_stack(ctx: AppContext) -> LearningStack:
         policy=policy,
         settings_provider=settings_provider,
         memories=ctx.memories,
+        documents=documents,
+        web_search=web_search,
     )

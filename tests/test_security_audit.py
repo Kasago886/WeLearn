@@ -591,3 +591,28 @@ def test_assessment_injection_is_stored_as_a_user_message(stub_api: ApiHarness) 
     assert SAFETY_CLAUSE in leading["content"]
     assert INJECTION not in leading["content"]
     assert {"role": "user", "content": INJECTION} in stream_calls[-1].messages
+
+
+def test_web_search_key_never_leaks(audit_api: AuditHarness) -> None:
+    """FR-1005：第三方搜索服务的 Key 同样只回掩码，响应与日志都不许带明文。"""
+    client = audit_api.client
+    secret = "sk-websearch-abcdef123456"
+
+    saved = client.put("/api/settings/web-search-key", json={"api_key": secret})
+    assert saved.status_code == 200
+    assert secret not in saved.text
+    assert saved.json()["configured"] is True
+
+    settings = client.get("/api/settings")
+    assert secret not in settings.text
+    assert settings.json()["settings"]["web_search_key"]["configured"] is True
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert secret not in health.text
+
+    assert audit_api.ctx.logger.flush()
+    assert secret not in _read_logs(audit_api.ctx)
+
+    cleared = client.put("/api/settings/web-search-key", json={"api_key": ""})
+    assert cleared.json()["configured"] is False

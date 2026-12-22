@@ -74,6 +74,25 @@ class AppSettingsRow(Base):
     # 只存哈希：口令是"能不能看数据"的凭据，没有必要在库里留明文（与 API Key 同一原则）
     access_token_hash: Mapped[str | None] = mapped_column(String(64))
     tools_enabled: Mapped[bool | None] = mapped_column(Boolean)
+    # v9（P7）：资料解析方式与网页搜索来源（FR-1001、FR-1004）
+    document_parser: Mapped[str | None] = mapped_column(String(16))
+    document_parse_purpose: Mapped[str | None] = mapped_column(String(32))
+    web_search_provider: Mapped[str | None] = mapped_column(String(16))
+    web_search_base_url: Mapped[str | None] = mapped_column(String(300))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class NamedSecretRow(Base):
+    """具名密文（v9）：例如第三方搜索服务的 Key（FR-1005）。
+
+    与 :class:`ApiKeySecretRow` 同一原则——**只存密文**，明文永不落库。
+    """
+
+    __tablename__ = "named_secret"
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cipher: Mapped[str] = mapped_column(Text)
+    masked_hint: Mapped[str] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
@@ -351,3 +370,34 @@ class StudyNoteRow(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(16), default="auto")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class SubjectDocumentRow(Base):
+    """主题资料（v9，FR-1001~FR-1003）：上传的文件或收录的网页。
+
+    解析结果直接存在 ``content`` 里：提示词拼装时不必再碰磁盘或远端，
+    而原文件另存一份（``stored_name``），以便将来换解析器重跑。
+    """
+
+    __tablename__ = "subject_document"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    subject_id: Mapped[str] = mapped_column(String(36), index=True)
+    # 'file' = 用户上传的文件；'url' = 收录的网页
+    source: Mapped[str] = mapped_column(String(16), default="file")
+    filename: Mapped[str] = mapped_column(String(300))
+    mime: Mapped[str] = mapped_column(String(120), default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    # 相对数据根目录的存储路径；网页类资料不存原文件，为空串
+    stored_name: Mapped[str] = mapped_column(String(300), default="")
+    # 'local'（本地解析）/ 'deepseek'（Files API 解析）/ 'url'（网页抓取）
+    parser: Mapped[str] = mapped_column(String(16), default="local")
+    # 'parsed'（正文可用）/ 'failed'（正文不可用，原因在 error）
+    status: Mapped[str] = mapped_column(String(16), default="parsed")
+    file_id: Mapped[str | None] = mapped_column(String(80))
+    purpose: Mapped[str | None] = mapped_column(String(32))
+    url: Mapped[str | None] = mapped_column(String(1000))
+    content: Mapped[str] = mapped_column(Text, default="")
+    char_count: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

@@ -45,6 +45,7 @@ from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
 from app.infra.settings import AppSettings
 from app.prompts import PLANNER, PLANNER_NODE, render
 from app.services.learning.assessment import AssessmentService
+from app.services.learning.documents import DocumentService
 from app.services.learning.entities import (
     MOVABLE_NODE_STATES,
     KnowledgePoint,
@@ -132,6 +133,8 @@ class PlanningService:
         assessments: AssessmentService,
         settings_provider: Callable[[], AppSettings],
         policy: ModelPolicy,
+        *,
+        documents: DocumentService | None = None,
     ) -> None:
         self._repos = repos
         self._state = state
@@ -139,6 +142,7 @@ class PlanningService:
         self._assessments = assessments
         self._settings = settings_provider
         self._policy = policy
+        self._documents = documents
         self._log = get_logger(CHANNEL_APP)
 
     # ------------------------------------------------------------------ #
@@ -147,6 +151,12 @@ class PlanningService:
 
     def current_path(self, subject_id: str) -> LearningPath | None:
         return self._repos.paths.get_active(subject_id)
+
+    def _materials(self, subject_id: str) -> str:
+        """学习者上传的资料正文（FR-1003）；没有资料时给一句说明。"""
+        if self._documents is None:
+            return "（没有上传资料）"
+        return self._documents.materials_text(subject_id) or "（没有上传资料）"
 
     def view(self, subject_id: str) -> PathView | None:
         path = self.current_path(subject_id)
@@ -217,6 +227,7 @@ class PlanningService:
                         profile=profile_text,
                         min_nodes=min_nodes,
                         max_nodes=max_nodes,
+                        materials=self._materials(subject.id),
                     ),
                     user="请按上述要求输出 json 学习路径。",
                     schema=LearningPathDraft,

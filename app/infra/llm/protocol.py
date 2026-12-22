@@ -42,6 +42,13 @@ CHAT_COMPLETIONS_PATH = "/chat/completions"
 MODELS_PATH = "/models"
 BALANCE_PATH = "/user/balance"
 """DeepSeek 的余额接口。其他供应商由档案的 ``balance_path`` 决定（通常没有）。"""
+FILES_PATH = "/files"
+"""文件上传接口（FR-1002）。只有 DeepSeek 有；``purpose`` 必须写在 ``file`` 字段之前。"""
+
+FILE_PURPOSE_TEXT = "text_recognition"
+FILE_PURPOSE_RICH = "rich_layout_recognition"
+FILE_PURPOSE_USER_DATA = "user_data"
+"""Files API 的三种 ``purpose``。前两者用于文档解析（按页计费），后者用于纯文本/表格（不计费）。"""
 
 # 官方默认值：不显式配置时保持与"不下发"等价的行为
 DEFAULT_TEMPERATURE = 1.0
@@ -429,6 +436,37 @@ class ModelInfo:
     max_output_tokens: int | None = None
     effort_levels: tuple[str, ...] = ()
     default_effort: str | None = None
+
+
+@dataclass(frozen=True)
+class RemoteFile:
+    """Files API 上传成功后返回的文件对象（FR-1002）。
+
+    文档解析在上传时就已完成（解析成功才返回），所以拿到 :attr:`id` 即可在对话中引用。
+    """
+
+    id: str
+    filename: str
+    purpose: str
+    bytes: int = 0
+
+
+def parse_file_response(
+    body: Mapping[str, Any], *, fallback_filename: str = "", fallback_purpose: str = ""
+) -> RemoteFile:
+    """解析 ``POST /files`` 的响应；缺 ``id`` 视为协议错误。"""
+    file_id = body.get("id")
+    if not isinstance(file_id, str) or not file_id:
+        raise LlmError.protocol("文件上传响应缺少 id。")
+    filename = body.get("filename")
+    purpose = body.get("purpose")
+    size = body.get("bytes")
+    return RemoteFile(
+        id=file_id,
+        filename=filename if isinstance(filename, str) and filename else fallback_filename,
+        purpose=purpose if isinstance(purpose, str) and purpose else fallback_purpose,
+        bytes=size if isinstance(size, int) else 0,
+    )
 
 
 def parse_models_response(body: Mapping[str, Any]) -> list[ModelInfo]:

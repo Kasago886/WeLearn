@@ -231,3 +231,41 @@ def test_out_of_range_sampling_values_fall_back(context: AppContext) -> None:
     assert settings.temperature == 1.0
     assert settings.top_p == 1.0
     assert set(diagnostics.rejected_fields) >= {"temperature", "top_p"}
+
+
+def test_document_and_search_settings_round_trip(context: AppContext) -> None:
+    """资料解析与网页搜索设置（FR-1001、FR-1004）必须落盘并原样读回。"""
+    saved = context.settings_service.save(
+        AppSettings(
+            document_parser="local",
+            document_parse_purpose="rich_layout_recognition",
+            web_search_provider="custom",
+            web_search_base_url="http://127.0.0.1:9000/v1/tools",
+        )
+    )
+
+    assert saved.document_parser == "local"
+    reloaded = context.settings_service.load()
+    assert reloaded.document_parser == "local"
+    assert reloaded.document_parse_purpose == "rich_layout_recognition"
+    assert reloaded.web_search_provider == "custom"
+    assert reloaded.web_search_base_url == "http://127.0.0.1:9000/v1/tools"
+
+
+def test_defaults_keep_documents_local_first_and_search_off(context: AppContext) -> None:
+    """升级不改行为：默认顺序仍是本地优先，网页搜索默认关闭（不会凭空产生联网调用）。"""
+    settings = context.settings
+
+    assert settings.document_parser == "auto"
+    assert settings.document_parse_purpose == "text_recognition"
+    assert settings.web_search_provider == "off"
+    assert settings.web_search_base_url == ""
+
+
+def test_invalid_document_or_search_values_fall_back(context: AppContext) -> None:
+    _write_raw(context, document_parser="magic", web_search_provider="nope")
+
+    settings, diagnostics = context.settings_service.load_with_diagnostics()
+    assert settings.document_parser == "auto"
+    assert settings.web_search_provider == "off"
+    assert {"document_parser", "web_search_provider"} <= set(diagnostics.rejected_fields)
