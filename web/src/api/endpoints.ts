@@ -16,6 +16,7 @@ import type {
   Health,
   LearningPath,
   LogStats,
+  McpTestResult,
   ModelInfo,
   NodeHistory,
   PathView,
@@ -165,6 +166,9 @@ export const settingsApi = {
     }),
   testConnection: (model?: string) =>
     api.post<TestConnectionResult>('/api/settings/test-connection', model ? { model } : {}),
+  /** 外部工具连通性探测（FR-1010）：传设置页草稿里的 JSON 文本，不改已保存设置。 */
+  testMcp: (mcpServers: string) =>
+    api.post<{ results: McpTestResult[] }>('/api/settings/mcp/test', { mcp_servers: mcpServers }),
   models: () => api.get<{ ok: boolean; message: string; items: ModelInfo[] }>('/api/models'),
   usage: () => api.get<UsageSummary>('/api/usage'),
   health: () => api.get<Health>('/api/health'),

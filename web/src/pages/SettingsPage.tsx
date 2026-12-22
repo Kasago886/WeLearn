@@ -7,6 +7,7 @@ import type {
   EffortPick,
   LlmPurposeKey,
   LogStats,
+  McpTestResult,
   ModelInfo,
   ModelPick,
   ProviderCapabilities,
@@ -204,6 +205,48 @@ function PurposeStrategyTable({
   )
 }
 
+interface McpDraftServer {
+  name: string
+  transport: string
+  enabled: boolean
+  raw: Record<string, unknown>
+}
+
+/**
+ * 从设置草稿里的 JSON 文本解析出服务器清单（用于列表与逐项启用/停用）。
+ *
+ * 前端只做"能看懂就能列"的最小解析：形状校验与真正保存时的 422 由后端负责，
+ * 两边各写一套完整校验规则只会不一致。
+ */
+function parseMcpDraft(raw: string): { servers: McpDraftServer[]; error: string | null } {
+  const text = (raw ?? '').trim()
+  if (!text) {
+    return { servers: [], error: null }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { servers: [], error: '当前内容不是合法 JSON，保存前请修正。' }
+  }
+  if (!Array.isArray(parsed)) {
+    return { servers: [], error: '当前内容必须是 JSON 数组。' }
+  }
+  const servers: McpDraftServer[] = []
+  for (const item of parsed) {
+    if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+      const record = item as Record<string, unknown>
+      servers.push({
+        name: typeof record.name === 'string' && record.name.trim() ? record.name : '（未命名）',
+        transport: typeof record.transport === 'string' ? record.transport : 'stdio',
+        enabled: record.enabled !== false,
+        raw: record,
+      })
+    }
+  }
+  return { servers, error: null }
+}
+
 /** 设置页（P8）：模型与 Key、超时重试、各流程参数、数据目录与用量。 */
 export function SettingsPage() {
   const [draftOverride, setDraftOverride] = useState<Settings | null>(null)
@@ -215,6 +258,9 @@ export function SettingsPage() {
   const [keyMessage, setKeyMessage] = useState<string | null>(null)
   const [searchKey, setSearchKey] = useState('')
   const [searchKeyMessage, setSearchKeyMessage] = useState<string | null>(null)
+  const [mcpResults, setMcpResults] = useState<Record<string, McpTestResult>>({})
+  const [mcpTesting, setMcpTesting] = useState<string | null>(null)
+  const [mcpMessage, setMcpMessage] = useState<string | null>(null)
   const [testModel, setTestModel] = useState('')
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null)
   const [usage, setUsage] = useState<UsageSummary | null>(null)
@@ -268,6 +314,45 @@ export function SettingsPage() {
       const base = current ?? data?.settings
       return base === undefined || base === null ? current : { ...base, ...changes }
     })
+  }
+
+  const mcpRaw = draft.mcp_servers
+  const mcpDraft = parseMcpDraft(mcpRaw)
+
+  function setMcpServerEnabled(name: string, enabled: boolean): void {
+    if (mcpDraft.error) return
+    const next = mcpDraft.servers.map((server) =>
+      server.name === name ? { ...server.raw, enabled } : server.raw,
+    )
+    patch({ mcp_servers: JSON.stringify(next, null, 2) })
+  }
+
+  /** 连通性探测（FR-1010）：`'all'` 测全部，否则只测一个服务器；用草稿配置，不改已保存设置。 */
+  function testMcp(targets: McpDraftServer[] | 'all'): void {
+    const raw = targets === 'all' ? mcpRaw : JSON.stringify(targets.map((server) => server.raw))
+    setMcpTesting(targets === 'all' ? 'all' : targets[0].name)
+    setMcpMessage(null)
+    void settingsApi
+      .testMcp(raw)
+      .then((body) => {
+        setMcpResults((current) => {
+          const next = { ...current }
+          for (const item of body.results) {
+            next[item.name] = item
+          }
+          return next
+        })
+        const failed = body.results.filter((item) => !item.ok)
+        setMcpMessage(
+          body.results.length === 0
+            ? '还没有可测试的服务器。'
+            : failed.length === 0
+              ? `已探测 ${body.results.length} 个服务器，全部连通。`
+              : `已探测 ${body.results.length} 个服务器，其中 ${failed.length} 个连不上。`,
+        )
+      })
+      .catch((cause: unknown) => setMcpMessage(errorMessage(cause)))
+      .finally(() => setMcpTesting(null))
   }
 
   function save(): void {
@@ -781,7 +866,114 @@ export function SettingsPage() {
           <span className="hint">
             开启后模型可以在讲解过程中查看你的档案、替你记笔记（FR-714）。代价是历史思维链必须回传，
             上下文与费用都会上升；关掉后行为与以前完全一致。思考模式下官方不支持强制工具调用，
-            因此这里只提供工具，不强制模型使用。
+            因此这里只提供工具，不强制模型使用。外部工具（MCP）在下面的「外部工具」里单独配置与启用。
+          </span>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>外部工具（MCP）</h2>
+        <p className="muted small">
+          接入 MCP 服务器后，教学时模型可以调用它们提供的工具（工具名形如 <code>mcp__服务器__工具</code>）。
+          每个服务器可单独启用/停用；停用的服务器不会下发任何工具。stdio 只运行你填写的命令，
+          HTTP 只连接你填写的地址，工具结果超过 4000 字会被截断后再进入上下文。
+        </p>
+
+        {mcpDraft.error ? <Banner>{mcpDraft.error}</Banner> : null}
+        {mcpDraft.servers.length === 0 && !mcpDraft.error ? (
+          <p className="muted small">还没有配置外部工具。默认不接任何外部服务器。</p>
+        ) : (
+          <ul className="doc-list" aria-label="外部工具服务器列表">
+            {mcpDraft.servers.map((server) => {
+              const result = mcpResults[server.name]
+              return (
+                <li key={`${server.name}-${server.transport}`} className="doc-item">
+                  <div className="row-between">
+                    <div>
+                      <strong>{server.name}</strong>{' '}
+                      <span className="muted small">· {server.transport}</span>{' '}
+                      {server.enabled ? null : <span className="badge badge-warn">已停用</span>}
+                    </div>
+                    <div className="btn-row">
+                      <label className="small" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          type="checkbox"
+                          style={{ width: 'auto' }}
+                          checked={server.enabled}
+                          disabled={busy || mcpTesting !== null}
+                          onChange={(event) => setMcpServerEnabled(server.name, event.target.checked)}
+                        />
+                        启用
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={mcpTesting !== null || server.name === '（未命名）'}
+                        onClick={() => testMcp([server])}
+                      >
+                        {mcpTesting === server.name ? '测试中…' : '测试'}
+                      </button>
+                    </div>
+                  </div>
+                  {result ? (
+                    <div className="small" style={{ marginTop: 6 }}>
+                      {result.ok ? (
+                        <span className="badge badge-ok">连通正常</span>
+                      ) : (
+                        <span className="badge badge-warn">连接失败</span>
+                      )}{' '}
+                      <span className="muted">
+                        {result.message}（{result.latency_ms} ms）
+                      </span>
+                      {result.tools.length > 0 ? (
+                        <ul className="small" style={{ margin: '6px 0 0 18px' }}>
+                          {result.tools.map((tool) => (
+                            <li key={tool.name}>
+                              <code>{tool.name}</code>
+                              {tool.description ? ` — ${tool.description}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        <div className="btn-row" style={{ marginTop: 10 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={mcpTesting !== null || mcpDraft.error !== null || mcpDraft.servers.length === 0}
+            onClick={() => testMcp('all')}
+          >
+            {mcpTesting === 'all' ? '测试中…' : '测试全部'}
+          </button>
+          <span className="muted small">测试使用当前草稿，不会改动已保存的设置</span>
+        </div>
+        {mcpMessage ? <Banner tone="notice">{mcpMessage}</Banner> : null}
+
+        <div className="field" style={{ marginTop: 10 }}>
+          <label htmlFor="mcp_servers">MCP 服务器配置（JSON 数组）</label>
+          <textarea
+            id="mcp_servers"
+            rows={7}
+            spellCheck={false}
+            style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+            value={mcpRaw}
+            onChange={(event) => patch({ mcp_servers: event.target.value })}
+          />
+          <span className="hint">
+            stdio 示例：{'{'}&quot;name&quot;: &quot;fs&quot;, &quot;transport&quot;: &quot;stdio&quot;,
+            &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;,
+            &quot;@modelcontextprotocol/server-filesystem&quot;, &quot;D:/notes&quot;], &quot;enabled&quot;: true
+            {'}'}；HTTP 示例：{'{'}&quot;name&quot;: &quot;remote&quot;, &quot;transport&quot;:
+            &quot;http&quot;, &quot;url&quot;: &quot;http://127.0.0.1:3001/mcp&quot;, &quot;headers&quot;:
+            {'{'} &quot;Authorization&quot;: &quot;Bearer …&quot; {'}'} {'}'}。可选字段：env、timeout_seconds（1~300，
+            默认 30）、enabled（默认 true）。
           </span>
         </div>
       </div>

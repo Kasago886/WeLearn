@@ -11,6 +11,7 @@ import type {
   SourceItemPayload,
   SourcesPayload,
   SseEvent,
+  ToolUsePayload,
   VerdictPayload,
 } from '../api/types'
 import { Banner, Spinner, VerdictCard } from '../components/Banner'
@@ -157,6 +158,8 @@ export function TeachingPage() {
   const [webError, setWebError] = useState<string | null>(null)
   // 标记网页回答是哪个节点上的：换节点后答案仍在，但同样要标明出处
   const [webNodeId, setWebNodeId] = useState<string | null>(null)
+  // 本轮实际执行过的工具（FR-1009）：让用户看出"用了什么、是内置的还是哪个外部服务器"
+  const [toolsUsed, setToolsUsed] = useState<ToolUsePayload[]>([])
 
   const { data, error, reload } = useResource(() => subjectsApi.teaching(subjectId), [subjectId])
   // 思维链是否展示由设置决定（FR-713）：写死成 true 会让"关闭展示"这个开关形同虚设
@@ -200,6 +203,13 @@ export function TeachingPage() {
     }
     if (event.type === 'node_state') {
       setOptions(null)
+      return
+    }
+    if (event.type === 'tool') {
+      const payload = event.data as unknown as ToolUsePayload
+      setToolsUsed((current) =>
+        current.some((item) => item.name === payload.name) ? current : [...current, payload],
+      )
     }
   }
 
@@ -208,6 +218,7 @@ export function TeachingPage() {
     setVerdict(null)
     setOptions(null)
     setHint(null)
+    setToolsUsed([])
     void stream.run(streamPaths.teachStart(subjectId), undefined, handleEvent).then(afterTurn)
   }
 
@@ -217,6 +228,7 @@ export function TeachingPage() {
     setVerdict(null)
     setOptions(null)
     setHint(null)
+    setToolsUsed([])
     setPendingAnswer(text)
     setAnswer('')
     void stream.run(streamPaths.teachAnswer(subjectId), { answer: text }, handleEvent).then(afterTurn)
@@ -227,6 +239,7 @@ export function TeachingPage() {
     if (anyStreaming) return
     setDomainError(null)
     setHint(null)
+    setToolsUsed([])
     void stream
       .run(streamPaths.teachHint(subjectId), level ? { level } : {}, handleEvent)
       .then(afterTurn)
@@ -240,6 +253,7 @@ export function TeachingPage() {
     setQuestion('')
     setDomainError(null)
     setHint(null)
+    setToolsUsed([])
     void stream.run(streamPaths.teachAsk(subjectId), { question: text }, handleEvent).then(afterTurn)
   }
 
@@ -248,6 +262,7 @@ export function TeachingPage() {
     if (anyStreaming) return
     setShowDiagram(true)
     setDiagramNodeId(node?.id ?? null)
+    setToolsUsed([])
     void diagram.run(streamPaths.teachDiagram(subjectId), { focus: diagramFocus.trim() })
   }
 
@@ -270,6 +285,7 @@ export function TeachingPage() {
     setWebSources([])
     setWebNodeId(node?.id ?? null)
     setWebQuery('')
+    setToolsUsed([])
     void web.run(streamPaths.teachWeb(subjectId), { query: text }, handleWebEvent)
   }
 
@@ -280,6 +296,7 @@ export function TeachingPage() {
     setVerdict(null)
     setOptions(null)
     setHint(null)
+    setToolsUsed([])
     void stream.run(streamPaths.teachRegenerate(subjectId), undefined, handleEvent).then(afterTurn)
   }
 
@@ -287,6 +304,7 @@ export function TeachingPage() {
     if (anyStreaming) return
     setDomainError(null)
     setOptions(null)
+    setToolsUsed([])
     void stream
       .run(
         streamPaths.teachDecision(subjectId),
@@ -414,6 +432,7 @@ export function TeachingPage() {
                       if (window.confirm('确定跳过当前节点吗？它会记入薄弱点，之后可以复习补上。')) {
                         setVerdict(null)
                         setOptions(null)
+                        setToolsUsed([])
                         void stream.run(streamPaths.teachSkip(subjectId), undefined, handleEvent).then(afterTurn)
                       }
                     }}
@@ -491,6 +510,20 @@ export function TeachingPage() {
                     <VerdictCard payload={verdict} />
                   </div>
                 </div>
+              ) : null}
+
+              {toolsUsed.length > 0 ? (
+                <p className="node-state-notice" role="status" aria-label="本轮使用的工具">
+                  本轮调用了工具：
+                  {toolsUsed.map((item) => (
+                    <span key={item.name} style={{ marginRight: 10 }}>
+                      {item.source === 'mcp'
+                        ? `外部工具「${item.server}」· ${item.tool}`
+                        : `内置工具 · ${item.label}`}
+                      {item.ok ? '' : '（失败）'}
+                    </span>
+                  ))}
+                </p>
               ) : null}
 
               <form

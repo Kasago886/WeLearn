@@ -469,6 +469,8 @@ export interface Settings {
   web_search_provider: 'off' | 'deepseek' | 'custom'
   /** 自定义搜索服务的地址（形如 https://host/v1/tools）。 */
   web_search_base_url: string
+  /** MCP 外部工具配置（FR-1007）：JSON 数组文本，每项一个服务器。 */
+  mcp_servers: string
   /** 第三方搜索服务的 Key 状态（FR-1005）；只回掩码，明文永不回传。 */
   web_search_key: { configured: boolean; masked: string | null }
   /** 生效价表（元 / 百万 token，高峰价）；保存时整体替换。 */
@@ -613,6 +615,7 @@ export type SseEventType =
   | 'options'
   | 'hint'
   | 'sources'
+  | 'tool'
   | 'error'
   | 'done'
 
@@ -686,6 +689,34 @@ export interface SourceItemPayload {
 
 export interface SourcesPayload {
   items: SourceItemPayload[]
+}
+
+/** 本轮实际执行的一次工具调用（FR-1009）：`source` 区分内置工具与 MCP 外部服务器。 */
+export interface ToolUsePayload {
+  name: string
+  source: 'builtin' | 'mcp'
+  server: string
+  tool: string
+  label: string
+  ok: boolean
+}
+
+/** MCP 服务器连通性探测里列出的一个工具（FR-1010）。 */
+export interface McpProbeTool {
+  name: string
+  tool: string
+  description: string
+}
+
+/** 一个 MCP 服务器的连通性探测结果（FR-1010）。 */
+export interface McpTestResult {
+  name: string
+  transport: string
+  enabled: boolean
+  ok: boolean
+  message: string
+  latency_ms: number
+  tools: McpProbeTool[]
 }
 
 /** 提示级别（1 方向性 / 2 关键要素 / 3 近似答案）。 */
