@@ -84,8 +84,11 @@ def test_subject_status_transition_is_persisted(repos: DomainRepositories) -> No
 
 
 def test_subject_delete_cascades_everything(repos: DomainRepositories, context: AppContext) -> None:
-    """FR-104：删除主题必须清掉路径、节点、检查点、测评、画像、记忆、作答、薄弱点、笔记、用量。"""
-    from app.contracts.schemas import ConversationKind
+    """FR-104：删除主题必须清掉路径、节点、检查点、测评、画像、记忆、作答、薄弱点、笔记。
+
+    用量记录是唯一例外：行要留下并脱离主题，否则全局用量汇总会随删主题缩水（FR-705）。
+    """
+    from app.contracts.schemas import ConversationKind, LlmPurpose
     from app.infra.storage.models import (
         AnswerRecordRow,
         AssessmentLevelRow,
@@ -133,6 +136,13 @@ def test_subject_delete_cascades_everything(repos: DomainRepositories, context: 
     memory.add_message_to_last_round(assistant_message("回答"))
     context.memories.save(conversation_id, memory)
 
+    from app.infra.llm.protocol import TokenUsage
+    from app.services.llm.usage import UsageRecorder
+
+    UsageRecorder(context.db, subject_id=sid).record(
+        LlmPurpose.TEACH, "deepseek-flash", TokenUsage(total_tokens=321)
+    )
+
     assert repos.subjects.delete(sid) is True
 
     with context.db.session() as session:
@@ -148,9 +158,14 @@ def test_subject_delete_cascades_everything(repos: DomainRepositories, context: 
             AnswerRecordRow,
             WeakPointRow,
             StudyNoteRow,
-            UsageRecordRow,
         ):
             assert session.query(row_type).count() == 0, row_type.__name__
+        usage = session.query(UsageRecordRow).one()
+        assert usage.subject_id is None
+        assert usage.total_tokens == 321
+
+    # 明细脱离主题了，但全局汇总不能少（FR-104/FR-705）
+    assert UsageRecorder(context.db).summary().total_tokens == 321
 
     assert repos.subjects.delete(sid) is False
 

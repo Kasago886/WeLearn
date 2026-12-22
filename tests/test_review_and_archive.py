@@ -253,6 +253,77 @@ async def test_adjacent_review_is_asked_before_the_next_node(context: AppContext
     assert harness.client.stream_calls == 0
 
 
+async def test_adjacent_review_question_is_answerable(context: AppContext) -> None:
+    """回顾题也要占住"待回答问题"：否则状态接口说不能作答，输入框禁用，回顾永远答不了。"""
+    harness = make_harness(context)
+    _, _, teaching, subject_id = enter_teaching(harness, node_count=2)
+    await pass_current_node(harness, teaching, subject_id)
+
+    script(harness, stream=["回顾问题?"])
+    await teaching.start(subject_id)
+
+    snapshot = harness.state.snapshot(subject_id)
+    assert snapshot.has_pending_question
+    # 挂上的是上一节点的检查点题目本身；"这是回顾"由 review 载荷交代
+    assert snapshot.pending_question == "节点 0 的检查点 0？"
+    view = teaching.view(subject_id)
+    assert view.can_answer is True
+    assert view.checkpoint is None  # 上一节点的检查点不冒充当前节点的待答检查点
+
+    # 刷新后再点「继续学习」：同一个回顾题再给一次，而不是当成普通检查点或重新挑题
+    again = await teaching.start(subject_id)
+    assert again.phase == "review_question"
+    assert again.text == "节点 0 的检查点 0？"
+    assert harness.client.stream_calls == 0
+
+    # 通过回顾后：回顾题被清掉，挂上的是新节点的检查点
+    script(harness, blocking=[verdict_json("pass")], stream=["节点 1 的讲解。"])
+    await teaching.answer(subject_id, "回顾回答")
+    after = harness.state.snapshot(subject_id)
+    assert after.reviewing is False
+    assert after.pending_question == "节点 1 的检查点 0？"
+
+
+async def test_review_page_does_not_claim_the_adjacent_review(context: AppContext) -> None:
+    """教学页的"回顾上一节点"不算复习页的会话；在复习页开新会话前要先把它收掉。"""
+    harness = make_harness(context)
+    _, planning, teaching, subject_id = enter_teaching(harness, node_count=2)
+    reviews = make_review(harness, planning)
+    previous = await pass_current_node(harness, teaching, subject_id)
+    open_weak_point(harness, subject_id, previous.id)
+    script(harness, stream=["回顾问题?"])
+    await teaching.start(subject_id)
+
+    # 复习页不该把它当成"正在复习这个节点"，否则页面只显示一句提示、连开始按钮都没有
+    assert reviews.current(subject_id) is None
+    with pytest.raises(ReviewError):
+        await reviews.answer(subject_id, "随手一句")
+
+    turn = reviews.start(subject_id, previous.id)
+
+    assert turn.ok
+    snapshot = harness.state.snapshot(subject_id)
+    assert snapshot.review_mode == "weak"
+    # 相邻回顾被收掉，不留在教学待答字段上冒充当前节点的检查点
+    assert snapshot.pending_question is None
+
+
+async def test_skip_node_ends_the_adjacent_review(context: AppContext) -> None:
+    """跳过当前节点时若正停在回顾上，回顾也要收掉：否则之后的输入全被当成回顾作答。"""
+    harness = make_harness(context)
+    _, _, teaching, subject_id = enter_teaching(harness, node_count=2)
+    await pass_current_node(harness, teaching, subject_id)
+    script(harness, stream=["回顾问题?"])
+    await teaching.start(subject_id)
+
+    turn = teaching.skip_node(subject_id)
+
+    assert turn.ok
+    snapshot = harness.state.snapshot(subject_id)
+    assert snapshot.reviewing is False
+    assert snapshot.pending_question is None
+
+
 async def test_adjacent_review_pass_then_teaches_the_new_node(context: AppContext) -> None:
     """答对回顾 → 简述带过并接着讲解新节点。"""
     harness = make_harness(context)

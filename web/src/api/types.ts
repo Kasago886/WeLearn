@@ -376,6 +376,16 @@ export interface TeachingView {
   answers: AnswerRecord[]
   /** 最近一次教学动作；为空表示没有可「重新生成」的回复（FR-413）。 */
   last_action: string | null
+  /** 正在等一次「回顾上一节点」的作答时为非空（FR-414）；题目本身在 `session.pending_question` 里。 */
+  review: ReviewPayload | null
+}
+
+/** `/teach/current` 的 `review` 字段（FR-414）：回顾的是哪个节点。 */
+export interface ReviewPayload {
+  mode: 'adjacent' | 'weak'
+  node_id: string
+  node_title: string
+  question: string
 }
 
 // --------------------------------------------------------------------------- //

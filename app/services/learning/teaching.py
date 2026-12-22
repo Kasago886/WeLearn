@@ -173,6 +173,18 @@ def _diagram_request_text(focus: str) -> str:
     return f"把这个画成图吧：{focus}"
 
 
+def _adjacent_review_text(
+    node: KnowledgePoint,
+    previous: KnowledgePoint,
+    checkpoint: Checkpoint,
+) -> str:
+    """相邻回顾（FR-414）的提问正文：先交代"这是回顾上一节"，再给题目。"""
+    return (
+        f"在进入「{node.title}」之前，先快速回顾一下上一节「{previous.title}」。\n\n"
+        f"{checkpoint.question}"
+    )
+
+
 def _web_results_text(results: Sequence[WebResult]) -> str:
     """把搜索结果排成带编号的文本：编号就是模型回答里的 ``[n]`` 引用标记。"""
     blocks: list[str] = []
@@ -282,7 +294,9 @@ class TeachingService:
         node = self._repos.paths.node(snapshot.current_node_id) if snapshot.current_node_id else None
 
         checkpoint = None
-        if snapshot.pending_checkpoint_id:
+        # 相邻回顾期间不把上一节点的检查点冒充成"当前节点的待答检查点"：
+        # 回顾的题目与归属由 review 载荷给出
+        if snapshot.pending_checkpoint_id and snapshot.review_mode != REVIEW_MODE_ADJACENT:
             checkpoint = self._repos.paths.checkpoint(snapshot.pending_checkpoint_id)
 
         ordered = path.ordered_nodes() if path is not None else ()
@@ -324,6 +338,12 @@ class TeachingService:
                 **self._counter(path, node),
             )
 
+        # 正在等一次"回顾上一节点"的作答：把同一个问题再给一次，不要重新挑题。
+        # 回顾同时占了"待回答问题"字段（见 _ask_adjacent_review），所以必须排在下面
+        # 那个分支之前判断，否则回顾题会被当成普通检查点、丢掉"这是回顾"的交代。
+        if snapshot.has_review_question and snapshot.review_mode == REVIEW_MODE_ADJACENT:
+            return await self._resume_adjacent_review(subject_id, path, snapshot, on_delta=on_delta)
+
         # 已经在等作答：不要重新讲解一遍（AC-12 的基础）
         if snapshot.has_pending_question:
             node = self._repos.paths.node(snapshot.current_node_id) if snapshot.current_node_id else None
@@ -337,10 +357,6 @@ class TeachingService:
                 attempts=snapshot.node_attempts,
                 **self._counter(path, node),
             )
-
-        # 正在等一次"回顾上一节点"的作答：把同一个问题再给一次，不要重新挑题
-        if snapshot.has_review_question:
-            return await self._resume_adjacent_review(subject_id, path, snapshot, on_delta=on_delta)
 
         node = self._resolve_node(path, snapshot)
         if node is None:
@@ -465,9 +481,14 @@ class TeachingService:
             node_id=previous.id,
             checkpoint_id=checkpoint.id,
         )
-        text = (
-            f"在进入「{node.title}」之前，先快速回顾一下上一节「{previous.title}」。\n\n"
-            f"{checkpoint.question}"
+        text = _adjacent_review_text(node, previous, checkpoint)
+        # 回顾提问也要占住"待回答问题"：状态接口与界面都只认这一个字段决定能否作答，
+        # 只写复习字段的话回顾会卡在"有题但输入框禁用"——作答守卫反倒把用户锁死了。
+        # 这里存的是题目本身；"这是回顾上一节"的交代由 review 载荷给出。
+        self._state.set_pending_question(
+            subject_id,
+            checkpoint_id=checkpoint.id,
+            question=checkpoint.question,
         )
         self._emit(on_delta, text)
         return TeachingTurn(
@@ -517,7 +538,7 @@ class TeachingService:
                 return await self.start(subject_id, on_delta=on_delta)
             raise TeachingError("当前节点已不存在，请重新生成学习路径。")
 
-        text = checkpoint.question
+        text = snapshot.pending_question or checkpoint.question
         self._emit(on_delta, text)
         return TeachingTurn(
             text=text,
@@ -848,6 +869,9 @@ class TeachingService:
 
         self._repos.paths.update_node(node.id, state=NodeState.SKIPPED)
         self._repos.weak_points.record(subject_id, node.id, WeakPointReason.SKIPPED)
+        # 跳过当前节点时若正停在"回顾上一节点"上，那次回顾也要收掉：
+        # 留着它，之后每一条输入都会被当成回顾题的作答送去判定
+        self._state.end_review(subject_id)
         self._state.clear_pending(subject_id)
         self._state.clear_decision(subject_id)
         self._log.info(f"用户跳过节点 subject={subject_id} node={node.id}")
@@ -895,7 +919,14 @@ class TeachingService:
         """
         snapshot, checkpoint_id, _question = self._state.require_pending_question(subject_id)
         path = self._require_path(subject_id)
-        node = self._require_node(snapshot.current_node_id)
+        # 回顾上一节点时检查点属于上一节点，提示就得按上一节点给：拿当前节点去配
+        # 另一道题，模型收到的目标/要点全是错的
+        target_id = (
+            snapshot.review_node_id
+            if snapshot.review_mode == REVIEW_MODE_ADJACENT and snapshot.review_node_id
+            else snapshot.current_node_id
+        )
+        node = self._require_node(target_id)
         checkpoint = self._repos.paths.checkpoint(checkpoint_id)
         if checkpoint is None:
             raise TeachingError("待回答的检查点已失效，请点击「继续学习」重新提问。")

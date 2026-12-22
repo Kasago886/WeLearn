@@ -17,7 +17,12 @@ from dataclasses import dataclass
 
 from app.contracts.schemas import SubjectState
 from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
-from app.services.learning.entities import KnowledgePoint, SessionSnapshot, Subject
+from app.services.learning.entities import (
+    REVIEW_MODE_ADJACENT,
+    KnowledgePoint,
+    SessionSnapshot,
+    Subject,
+)
 from app.services.learning.repository import SessionStateRepository, SubjectRepository
 
 NodeLoader = Callable[[str], "KnowledgePoint | None"]
@@ -256,7 +261,23 @@ class SessionStateService:
         return self._sessions.update(subject_id, review_checkpoint_id=checkpoint_id)
 
     def end_review(self, subject_id: str) -> SessionSnapshot:
-        """结束复习，清空全部复习字段。"""
+        """结束复习，清空全部复习字段。
+
+        相邻回顾（FR-414）把问题同时挂在教学待回答字段上——界面只认那两个字段决定
+        能不能作答，不挂就没人答得了这道回顾题。所以结束它时要把它们一并清掉，
+        否则下一句会被当成还没回答的检查点。薄弱点复习（FR-503）不占这两个字段，
+        因此不能动它们：用户可能正停在某个节点的检查点上，顺手去复习页练了一道题。
+        """
+        snapshot = self._sessions.ensure(subject_id)
+        if snapshot.review_mode == REVIEW_MODE_ADJACENT:
+            return self._sessions.update(
+                subject_id,
+                review_mode=None,
+                review_node_id=None,
+                review_checkpoint_id=None,
+                pending_checkpoint_id=None,
+                pending_question=None,
+            )
         return self._sessions.update(
             subject_id,
             review_mode=None,

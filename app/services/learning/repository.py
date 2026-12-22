@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, delete, func, select
+from sqlalchemy import and_, case, delete, func, select, update
 
 from app.contracts.schemas import (
     AssessmentStatus,
@@ -330,7 +330,10 @@ class SubjectRepository:
             return True
 
     def delete(self, subject_id: str) -> bool:
-        """删除主题并清理其全部下级数据（FR-104 的级联语义）。"""
+        """删除主题并清理其全部下级数据（FR-104 的级联语义）。
+
+        唯一例外是用量记录：它脱离主题而不是删行，这样全局用量/费用汇总不会随删主题缩水。
+        """
         with self._db.session() as session:
             if session.get(SubjectRow, subject_id) is None:
                 return False
@@ -381,7 +384,14 @@ class SubjectRepository:
             session.execute(delete(WeakPointRow).where(WeakPointRow.subject_id == subject_id))
             session.execute(delete(StudyNoteRow).where(StudyNoteRow.subject_id == subject_id))
             session.execute(delete(SubjectDocumentRow).where(SubjectDocumentRow.subject_id == subject_id))
-            session.execute(delete(UsageRecordRow).where(UsageRecordRow.subject_id == subject_id))
+            # FR-104 要"删明细、保留用量汇总"：全局汇总就是对这张表求和，删行等于把
+            # 花过的钱从总账上抹掉。所以让行脱离主题而不是删掉——总量与按用途照旧统计，
+            # 按主题的分布（by_subject / cost_by_subject）本来就只认有主题归属的行。
+            session.execute(
+                update(UsageRecordRow)
+                .where(UsageRecordRow.subject_id == subject_id)
+                .values(subject_id=None, conversation_id=None)
+            )
             session.execute(delete(SubjectRow).where(SubjectRow.id == subject_id))
             return True
 

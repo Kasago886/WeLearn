@@ -930,6 +930,10 @@ def test_full_loop_completes_subject(api: ApiHarness) -> None:
             # 回顾上一节点：判定通过后会接着讲解新节点并抛出问题
             assert current["review"]["mode"] == "adjacent"
             assert current["review"]["question"]
+            # 回顾题同样要能作答：否则页面上输入框禁用、回顾卡死
+            assert current["can_answer"] is True
+            assert current["session"]["pending_question"]
+            assert current["session"]["next_action"] == "answer"
             script(api, blocking=[verdict_json("pass")], stream=[f"讲解 {index}。"])
             review_events = parse_sse(
                 api.client.post(

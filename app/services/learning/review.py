@@ -22,6 +22,7 @@ from app.infra.logging.queue_logger import CHANNEL_APP, get_logger
 from app.infra.storage.models import utcnow
 from app.services.learning.entities import (
     ANSWER_SOURCE_REVIEW,
+    REVIEW_MODE_ADJACENT,
     REVIEW_MODE_WEAK,
     AnswerRecord,
     Checkpoint,
@@ -214,10 +215,18 @@ class ReviewService:
         ]
 
     def current(self, subject_id: str) -> ReviewTurn | None:
-        """进行中的复习（刷新恢复）。没有在复习时返回 ``None``。"""
+        """进行中的复习（刷新恢复）。没有在复习时返回 ``None``。
+
+        只有薄弱点复习（``weak``）算复习页的会话：相邻回顾（``adjacent``，FR-414）
+        归教学页作答，在这里露出来会让复习页显示"正在复习"却不给开始的按钮。
+        """
         snapshot = self._state.snapshot(subject_id)
         review_node_id = snapshot.review_node_id
-        if not snapshot.has_review_question or not review_node_id:
+        if (
+            snapshot.review_mode != REVIEW_MODE_WEAK
+            or not snapshot.has_review_question
+            or not review_node_id
+        ):
             return None
         node = self._repos.paths.node(review_node_id)
         checkpoint = (
@@ -255,6 +264,10 @@ class ReviewService:
         # 同一个节点复习多次时轮着问，避免每次都问同一句（用户会直接背答案）
         attempts = max(1, self._repos.answers.count_for_node(node.id))
         checkpoint = checkpoints[(attempts - 1) % len(checkpoints)]
+        if self._state.snapshot(subject_id).review_mode == REVIEW_MODE_ADJACENT:
+            # 教学页正停在"回顾上一节点"上：复习会覆盖复习字段，先把那次回顾收掉。
+            # 收掉不丢题——回教学页点「开始学习」，回顾会重新问一次。
+            self._state.end_review(subject_id)
         self._state.begin_review(
             subject_id,
             mode=REVIEW_MODE_WEAK,
@@ -288,7 +301,11 @@ class ReviewService:
 
         snapshot = self._state.snapshot(subject_id)
         review_node_id = snapshot.review_node_id
-        if not snapshot.has_review_question or not review_node_id:
+        if (
+            snapshot.review_mode != REVIEW_MODE_WEAK
+            or not snapshot.has_review_question
+            or not review_node_id
+        ):
             raise ReviewError("当前没有待回答的复习问题，请从薄弱点清单里选择一项开始复习。")
 
         node = self._require_node(subject_id, review_node_id)

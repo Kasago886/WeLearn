@@ -378,6 +378,12 @@ export function TeachingPage() {
             {completed ? (
               <Banner tone="notice">本次学习的所有节点都已完成，可以回到主题列表开始新的主题。</Banner>
             ) : null}
+            {data?.review ? (
+              <Banner tone="notice">
+                正在回顾上一节「{data.review.node_title}」：这道题属于回顾，不属于当前节点的检查点；
+                答对就继续讲当前节点，答错会回到那一节补一遍。
+              </Banner>
+            ) : null}
 
             <div className="card">
               <div className="row-between">

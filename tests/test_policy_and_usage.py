@@ -290,6 +290,23 @@ def test_by_subject_falls_back_to_id_when_title_is_gone(context: AppContext) -> 
     assert items[0].title == "ghost"
 
 
+def test_subject_delete_keeps_the_global_usage_summary(context: AppContext) -> None:
+    """FR-104：删除主题删掉的是主题的数据，不是已经花掉的用量汇总（FR-705）。"""
+    repos = DomainRepositories(context.db)
+    kept = repos.subjects.create("留着")
+    removed = repos.subjects.create("要删的")
+    recorder = UsageRecorder(context.db)
+    recorder.record(LlmPurpose.TEACH, "m", TokenUsage(total_tokens=100), subject_id=kept.id)
+    recorder.record(LlmPurpose.TEACH, "m", TokenUsage(total_tokens=900), subject_id=removed.id)
+
+    assert repos.subjects.delete(removed.id) is True
+
+    assert recorder.summary().total_tokens == 1000
+    assert recorder.summary().calls == 2
+    # 按主题的分布里不再有它；总量里仍在
+    assert [item.subject_id for item in recorder.by_subject()] == [kept.id]
+
+
 def test_by_subject_keeps_only_top_ten(context: AppContext) -> None:
     recorder = UsageRecorder(context.db)
     for index in range(12):
